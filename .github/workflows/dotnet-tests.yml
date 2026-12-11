@@ -1,0 +1,90 @@
+name: dotnet-tests
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+
+jobs:
+  build-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Restore
+        run: dotnet restore Guichet.Acces.slnx
+
+      - name: Build
+        run: dotnet build Guichet.Acces.slnx --configuration Release --no-restore
+
+      - name: Tests
+        run: dotnet test tests/Guichet.Acces.Tests/Guichet.Acces.Tests.csproj --configuration Release --no-build
+
+      - name: Syntaxe des scripts de recette
+        run: bash -n scripts/recette/*.sh
+
+      - name: Configuration IIS Windows Authentication
+        run: |
+          test -f src/Guichet.Acces.Web/web.config
+          grep -qE '<windowsAuthentication enabled="true"' src/Guichet.Acces.Web/web.config
+          grep -qE 'useAppPoolCredentials="true"' src/Guichet.Acces.Web/web.config
+          grep -q '<anonymousAuthentication enabled="false" />' src/Guichet.Acces.Web/web.config
+
+      - name: Validation web.config IIS
+        shell: pwsh
+        run: pwsh -NoProfile -File scripts/recette/smoke-iis.ps1 -BaseUrl "https://example.invalid" -ConfigOnly
+
+      - name: Polices auto-hébergées
+        run: |
+          # Aucune dépendance à un CDN externe : l'application doit rester
+          # utilisable sur un réseau isolé.
+          if grep -qE 'fonts\.googleapis\.com|fonts\.gstatic\.com' \
+            src/Guichet.Acces.Web/Components/App.razor; then
+            echo '::error title=Polices::App.razor référence encore un CDN externe' >&2
+            exit 1
+          fi
+          grep -q 'polices.css' src/Guichet.Acces.Web/Components/App.razor
+
+          fonts=src/Guichet.Acces.Web/wwwroot/polices
+          count=$(find "$fonts" -maxdepth 1 -name '*.woff2' | wc -l)
+          test "$count" -eq 8 || { echo "::error::8 fichiers woff2 attendus, $count trouvés" >&2; exit 1; }
+          for f in "$fonts"/*.woff2; do
+            test "$(head -c 4 "$f")" = "wOF2" || { echo "::error::$f n'est pas un woff2" >&2; exit 1; }
+          done
+
+          for family in "Sora" "DM Sans" "IBM Plex Mono"; do
+            grep -qF "font-family: '$family'" src/Guichet.Acces.Web/wwwroot/polices.css \
+              || { echo "::error::famille $family absente de polices.css" >&2; exit 1; }
+          done
+
+      - name: Build du probe Samba
+        run: dotnet build scripts/samba-ad/probe/WriterProbe.csproj --configuration Release
+
+      - name: Syntaxe des scripts Samba
+        run: bash -n scripts/samba-ad/*.sh
+
+      - name: Syntaxe des scripts PowerShell
+        shell: pwsh
+        run: |
+          $failed = $false
+          Get-ChildItem -Path scripts/ad-test/*.ps1, scripts/recette/*.ps1, scripts/exploitation/*.ps1 | ForEach-Object {
+            $tokens = $null
+            $errors = $null
+            [System.Management.Automation.Language.Parser]::ParseFile(
+              $_.FullName,
+              [ref]$tokens,
+              [ref]$errors) | Out-Null
+
+            if ($errors.Count -gt 0) {
+              $failed = $true
+              Write-Host "::error file=$($_.FullName)::$($errors[0].Message)"
+            } else {
+              Write-Host "Syntaxe OK : $($_.Name)"
+            }
+          }
+
+          if ($failed) { exit 1 }

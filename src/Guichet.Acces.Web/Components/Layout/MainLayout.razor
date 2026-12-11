@@ -1,0 +1,484 @@
+﻿@inherits LayoutComponentBase
+@implements IDisposable
+@inject IConfiguration Configuration
+@inject IJSRuntime JS
+@inject ICurrentUserAccessor CurrentUserAccessor
+@inject IWebHostEnvironment Environment
+@inject ApprovalService Approvals
+@inject NotificationService Notifications
+@inject PortalSettingsStore PortalSettings
+@inject UiLanguage Lang
+
+<div class="portal-root" style="@BrandAccentStyle">
+<a class="skip" href="#main">@Lang.T("Aller au contenu", "Skip to content")</a>
+
+<header class="topbar">
+    <div class="brand">
+        @if (!string.IsNullOrWhiteSpace(Settings.LogoFileName))
+        {
+            <span class="brand-mark has-logo">
+                <img class="brand-logo" src="/branding/logo?v=@Settings.LogoVersion" alt="@Settings.OrganizationName" />
+            </span>
+        }
+        else
+        {
+            <span class="brand-mark" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+                    <circle cx="8" cy="12" r="3.2" />
+                    <path d="M11.2 12H21M17.5 12v2.6M20 12v2.2" />
+                </svg>
+            </span>
+        }
+        <span class="brand-text">
+            <strong>@Settings.PortalTitle</strong>
+            <small>@Settings.OrganizationName</small>
+        </span>
+    </div>
+
+    <div class="topbar-right">
+        @if (IsDemoDirectory)
+        {
+            <span class="demo">@Lang.T("Données fictives", "Demo data")</span>
+        }
+        <button class="pill-btn"
+                type="button"
+                @onclick="ToggleLanguageAsync"
+                title="@Lang.T("Passer l'interface en anglais (English)", "Switch interface to French (Français)")"
+                aria-label="@Lang.T("Langue : Français. Cliquer pour passer en anglais.", "Language: English. Click to switch to French.")">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+                <circle cx="12" cy="12" r="8.5" />
+                <path d="M3.6 12h16.8M12 3.5c2.2 2.3 3.3 5.2 3.3 8.5s-1.1 6.2-3.3 8.5c-2.2-2.3-3.3-5.2-3.3-8.5S9.8 5.8 12 3.5z" />
+            </svg>
+            <span>@(Lang.IsEnglish ? "English" : "Français")</span>
+        </button>
+        <button class="pill-btn theme-btn" type="button"
+                @onclick="ToggleThemeAsync"
+                aria-pressed="@(_darkMode ? "true" : "false")"
+                aria-label="@Lang.T("Mode sombre", "Dark mode")"
+                title="@ThemeToggleLabel">
+            <span>@Lang.T("Mode sombre", "Dark mode")</span>
+            <span class="theme-switch" aria-hidden="true"><span></span></span>
+        </button>
+        <button class="icon-btn"
+                type="button"
+                @onclick="OpenHelp"
+                aria-label="@Lang.T("Aide et soutien", "Help and support")"
+                title="@Lang.T("Aide et soutien", "Help and support")">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
+                <circle cx="12" cy="12" r="8.5" />
+                <path d="M9.7 9.4a2.4 2.4 0 0 1 4.7.6c0 1.6-2.4 1.9-2.4 3.4" />
+                <circle cx="12" cy="17" r=".9" fill="currentColor" stroke="none" />
+            </svg>
+        </button>
+        <a class="icon-btn notif-btn" href="/notifications" aria-label="@NotificationLabel" title="@Lang.T("Notifications", "Notifications")">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
+                <path d="M6.5 9.5a5.5 5.5 0 0 1 11 0c0 4 1.4 5.2 1.4 5.2H5.1s1.4-1.2 1.4-5.2z" />
+                <path d="M10 18a2 2 0 0 0 4 0" />
+            </svg>
+            @if (_unreadCount > 0)
+            {
+                <span class="notif-badge">@(_unreadCount > 9 ? "9+" : _unreadCount.ToString())</span>
+            }
+        </a>
+        <span class="divider" aria-hidden="true"></span>
+        <div class="user">
+            <span class="avatar" aria-hidden="true">@(_user?.Initials ?? "?")</span>
+            <span class="user-text">
+                <strong>@(_user?.DisplayName ?? Lang.T("Invité", "Guest"))</strong>
+                <small>@RoleLabel</small>
+            </span>
+        </div>
+    </div>
+</header>
+
+@if (!string.IsNullOrWhiteSpace(Settings.AnnouncementBanner))
+{
+    <div class="announcement-bar" role="status">
+        <strong>@Lang.T("Avis :", "Notice:")</strong>
+        <span>@Settings.AnnouncementBanner</span>
+    </div>
+}
+
+<div class="shell">
+    <aside class="rail" aria-label="@Lang.T("Navigation principale", "Main navigation")">
+        <nav>
+            <div class="nav-group">
+                <p class="nav-label">@Lang.T("Pilotage", "Overview")</p>
+                <NavLink class="nav-item" ActiveClass="active" href="/tableau-de-bord">
+                    <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+                        <rect x="3" y="3" width="5.5" height="5.5" rx="1" />
+                        <rect x="11.5" y="3" width="5.5" height="5.5" rx="1" />
+                        <rect x="3" y="11.5" width="5.5" height="5.5" rx="1" />
+                        <rect x="11.5" y="11.5" width="5.5" height="5.5" rx="1" />
+                    </svg>
+                    @Lang.T("Tableau de bord", "Dashboard")
+                </NavLink>
+                @if (CanAudit)
+                {
+                    <NavLink class="nav-item" ActiveClass="active" href="/audit">
+                        <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+                            <path d="M5 3h10v14H5z" />
+                            <path d="M8 7h4M8 10h4M8 13h3" />
+                        </svg>
+                        @Lang.T("Registre d'audit", "Audit log")
+                    </NavLink>
+                }
+            </div>
+
+            <div class="nav-group">
+                <p class="nav-label">@Lang.T("Traitement", "Workflow")</p>
+                <NavLink class="nav-item" ActiveClass="active" href="/demandes">
+                    <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+                        <rect x="3" y="5" width="14" height="10" rx="1" />
+                        <path d="M3.5 6l6.5 4.5L16.5 6" />
+                    </svg>
+                    @Lang.T("Demandes", "Requests")
+                </NavLink>
+                @if (CanApprove)
+                {
+                    <NavLink class="nav-item" ActiveClass="active" href="/approbations">
+                        <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
+                            <path d="M3.5 10.5l4 4 9-9" />
+                        </svg>
+                        @Lang.T("Approbations", "Approvals")
+                        <span class="count">@_pendingCount</span>
+                    </NavLink>
+                }
+                <NavLink class="nav-item" ActiveClass="active" href="/notifications">
+                    <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+                        <path d="M5.5 8a4.5 4.5 0 0 1 9 0c0 3.3 1.2 4.3 1.2 4.3H4.3S5.5 11.3 5.5 8z" />
+                        <path d="M8.2 14.8a1.8 1.8 0 0 0 3.6 0" />
+                    </svg>
+                    Notifications
+                    @if (_unreadCount > 0)
+                    {
+                        <span class="count unread">@_unreadCount</span>
+                    }
+                </NavLink>
+            </div>
+
+            <div class="nav-group">
+                <p class="nav-label">@Lang.T("Gouvernance", "Governance")</p>
+                @if (CanApprove)
+                {
+                    <NavLink class="nav-item" ActiveClass="active" href="/expirations">
+                        <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+                            <circle cx="10" cy="10" r="6.2" />
+                            <path d="M10 6v4.2l2.8 1.7" />
+                            <path d="M3.8 10H2.2M17.8 10h-1.6" />
+                        </svg>
+                        Expirations
+                    </NavLink>
+                }
+                @if (CanImport)
+                {
+                    <NavLink class="nav-item" ActiveClass="active" href="/imports">
+                        <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+                            <path d="M10 13V3M6.5 6.5L10 3l3.5 3.5" />
+                            <path d="M3.5 13v3h13v-3" />
+                        </svg>
+                        @Lang.T("Import CSV", "CSV Import")
+                    </NavLink>
+                }
+                @if (CanViewGroups)
+                {
+                    <NavLink class="nav-item" ActiveClass="active" href="/groupes">
+                        <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+                            <circle cx="7" cy="8" r="2.4" />
+                            <path d="M2.8 16c0-2.4 1.9-3.8 4.2-3.8s4.2 1.4 4.2 3.8" />
+                            <circle cx="14" cy="7" r="1.9" />
+                            <path d="M12.2 12c2.3 0 4.1 1 4.1 3.4" />
+                        </svg>
+                        @Lang.T("Groupes", "Groups")
+                    </NavLink>
+                }
+                <NavLink class="nav-item" ActiveClass="active" href="/roles-entra">
+                    <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+                        <path d="M10 2l6 2.8v4.9c0 3.8-2.4 5.8-6 7.8-3.6-2-6-4-6-7.8V4.8z" />
+                        <path d="M10 7v6M7 10h6" />
+                    </svg>
+                    @Lang.T("Rôles Entra", "Entra Roles")
+                </NavLink>
+                @if (CanApprove)
+                {
+                    <NavLink class="nav-item" ActiveClass="active" href="/revues-acces">
+                        <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+                            <circle cx="10" cy="10" r="6.2" />
+                            <path d="M10 6v4.2l2.8 1.7" />
+                        </svg>
+                        @Lang.T("Revues d'accès", "Access Reviews")
+                    </NavLink>
+                }
+            </div>
+
+            @if (CanApprove)
+            {
+                <div class="nav-group">
+                    <p class="nav-label">@Lang.T("Système", "System")</p>
+                    <NavLink class="nav-item" ActiveClass="active" href="/administration">
+                        <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+                            <circle cx="10" cy="10" r="2.4" />
+                            <path d="M10 2.5v2.6M10 14.9v2.6M2.5 10h2.6M14.9 10h2.6M4.7 4.7l1.8 1.8M13.5 13.5l1.8 1.8M15.3 4.7l-1.8 1.8M6.5 13.5l-1.8 1.8" />
+                        </svg>
+                        Administration
+                    </NavLink>
+                </div>
+            }
+        </nav>
+
+        <div class="env">
+            <span>@(Environment.IsDevelopment() ? Lang.T("Développement", "Development") : "Production")</span>
+            <small>@Settings.TimeZone · v2.0</small>
+        </div>
+    </aside>
+
+    <main id="main">
+        @Body
+    </main>
+</div>
+
+@if (_helpOpen)
+{
+    <div class="help-backdrop" @onclick="CloseHelp" role="presentation">
+        <div class="help-modal"
+             role="dialog"
+             aria-modal="true"
+             aria-labelledby="help-modal-title"
+             @onclick:stopPropagation="true">
+            <header class="help-modal-header">
+                <div>
+                    <p class="hero-eyebrow">@Settings.OrganizationName</p>
+                    <h2 id="help-modal-title">@Lang.T("Aide et soutien — Guichet des accès", "Help & Support — Access Portal")</h2>
+                </div>
+                <button class="icon-btn" type="button" @onclick="CloseHelp" aria-label="@Lang.T("Fermer l'aide", "Close help")">✕</button>
+            </header>
+
+            <div class="help-modal-body">
+                <div class="help-section">
+                    <h3>@Lang.T("Votre session active", "Your Active Session")</h3>
+                    <p>
+                        <strong>@(_user?.DisplayName ?? Lang.T("Invité", "Guest"))</strong>
+                        (@RoleLabel) — @Lang.T("Connexion transparente Windows (WIA / Kerberos).", "Seamless Windows sign-in (WIA / Kerberos).")
+                    </p>
+                    <ul>
+                        @if (_user?.HasRole(AppRoles.Owner) == true)
+                        {
+                            <li>@Lang.T("Propriétaire : gérez vos groupes AD, imports CSV, échéances, revues d'accès et personnalisation.", "Owner: manage AD groups, CSV imports, expirations, access reviews, and portal branding.")</li>
+                        }
+                        @if (_user?.HasRole(AppRoles.Approver) == true)
+                        {
+                            <li>@Lang.T("Approbateur : approuvez ou refusez les demandes d'accès de votre périmètre.", "Approver: approve or reject access requests in your scope.")</li>
+                        }
+                        @if (_user?.HasRole(AppRoles.Auditor) == true)
+                        {
+                            <li>@Lang.T("Auditeur : consultez le registre immuable (/audit), vérifiez la chaîne SHA-256 et exportez en CSV.", "Auditor: review the immutable log (/audit), verify the SHA-256 chain, and export CSV.")</li>
+                        }
+                        @if (_user?.HasRole(AppRoles.Requester) == true)
+                        {
+                            <li>@Lang.T("Demandeur : soumettez vos demandes d'accès (/demandes) et suivez vos notifications.", "Requester: submit access requests (/demandes) and track notifications.")</li>
+                        }
+                    </ul>
+                </div>
+
+                <div class="help-section">
+                    <h3>@Lang.T("Accessibilité et raccourcis", "Accessibility & Shortcuts")</h3>
+                    <ul>
+                        <li><code>Tab</code> / <code>Shift + Tab</code> : @Lang.T("navigation complète au clavier.", "full keyboard navigation.")</li>
+                        <li><code>Ctrl + +</code> / <code>Ctrl + 0</code> : @Lang.T("zoom jusqu'à 200 % pris en charge.", "zoom up to 200% supported.")</li>
+                        <li>@Lang.T("Fuseau horaire configuré :", "Configured timezone:") <code>@Settings.TimeZone</code></li>
+                    </ul>
+                </div>
+
+                <div class="help-section">
+                    <h3>@Lang.T("Soutien TI", "IT Support")</h3>
+                    @if (!string.IsNullOrWhiteSpace(Settings.SupportEmail))
+                    {
+                        <p>
+                            @Lang.T("Pour un problème d'accès, un changement de rôle ou une question :", "For access issues, role changes, or questions:")
+                            <a href="mailto:@Settings.SupportEmail">@Settings.SupportEmail</a>
+                        </p>
+                    }
+                    else
+                    {
+                        <p>@Lang.T("Pour un problème d'accès ou un changement de rôle, contactez votre équipe TI interne.", "For access issues or role changes, contact your internal IT team.")</p>
+                    }
+                    @if (!string.IsNullOrWhiteSpace(Settings.SupportUrl))
+                    {
+                        <p>
+                            <a href="@Settings.SupportUrl" target="_blank" rel="noopener noreferrer">
+                                @Lang.T("Ouvrir le portail de soutien externe", "Open external support portal") ↗
+                            </a>
+                        </p>
+                    }
+                </div>
+            </div>
+
+            <footer class="help-modal-footer">
+                <button class="btn primary" type="button" @onclick="CloseHelp">
+                    @Lang.T("Fermer", "Close")
+                </button>
+            </footer>
+        </div>
+    </div>
+}
+
+<div id="blazor-error-ui" data-nosnippet>
+    @Lang.T("Une erreur inattendue est survenue.", "An unexpected error has occurred.")
+    <a href="." class="reload">@Lang.T("Recharger", "Reload")</a>
+    <span class="dismiss">🗙</span>
+</div>
+</div>
+
+@code {
+    private int _pendingCount;
+    private int _unreadCount;
+    private bool _darkMode;
+    private bool _helpOpen;
+    private CurrentUserContext? _user;
+
+    private PortalSettings Settings => PortalSettings.Current;
+
+    private string BrandAccentStyle =>
+        string.Equals(Settings.AccentColor, "#1e8a5a", StringComparison.OrdinalIgnoreCase)
+            ? ""
+            : $"--green: {Settings.AccentColor}; --green-dark: {Settings.AccentColor};";
+
+    private bool IsDemoDirectory =>
+        string.Equals(
+            Configuration["Guichet:Directory:Mode"],
+            "Demo",
+            StringComparison.OrdinalIgnoreCase);
+
+    private string RoleLabel => _user is null
+        ? Lang.T("Non authentifié", "Not signed in")
+        : _user.Roles.Count == 0
+            ? Lang.T("Aucun rôle", "No role")
+            : string.Join(" · ", _user.Roles.Select(FormatRole));
+
+    private bool CanApprove => _user is not null
+        && (_user.HasRole(AppRoles.Approver)
+            || _user.HasRole(AppRoles.Owner)
+            || _user.HasRole(AppRoles.Auditor));
+
+    private bool CanViewGroups => CanApprove;
+
+    private bool CanAudit => _user?.HasRole(AppRoles.Auditor) == true;
+
+    private bool CanImport => _user?.HasRole(AppRoles.Owner) == true;
+
+    private string NotificationLabel => _unreadCount == 0
+        ? "Notifications"
+        : Lang.T($"Notifications, {_unreadCount} non lue(s)", $"Notifications, {_unreadCount} unread");
+
+    private string ThemeToggleLabel => _darkMode
+        ? Lang.T("Désactiver le mode sombre", "Disable dark mode")
+        : Lang.T("Activer le mode sombre", "Enable dark mode");
+
+    protected override async Task OnInitializedAsync()
+    {
+        _user = await CurrentUserAccessor.GetAsync();
+        Approvals.Changed += OnApprovalsChanged;
+        Notifications.Changed += OnNotificationsChanged;
+        PortalSettings.Changed += OnPortalSettingsChanged;
+        Lang.Changed += OnLanguageChanged;
+        await RefreshCountAsync();
+        await RefreshUnreadAsync();
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender)
+        {
+            return;
+        }
+
+        try
+        {
+            _darkMode = await JS.InvokeAsync<bool>("guichetTheme.isDark");
+            var savedLang = await JS.InvokeAsync<string>("guichetLang.get");
+            Lang.Set(savedLang);
+            StateHasChanged();
+        }
+        catch (JSException)
+        {
+            _darkMode = false;
+        }
+    }
+
+    private async Task ToggleThemeAsync()
+    {
+        try
+        {
+            _darkMode = await JS.InvokeAsync<bool>("guichetTheme.toggle");
+            StateHasChanged();
+        }
+        catch (JSException)
+        {
+            _darkMode = false;
+        }
+    }
+
+    private async Task ToggleLanguageAsync()
+    {
+        var next = Lang.Toggle();
+        try
+        {
+            await JS.InvokeAsync<string>("guichetLang.set", next);
+        }
+        catch (JSException)
+        {
+        }
+    }
+
+    private void OpenHelp() => _helpOpen = true;
+
+    private void CloseHelp() => _helpOpen = false;
+
+    private string FormatRole(string role) => Lang.IsEnglish
+        ? role switch
+        {
+            AppRoles.Owner => "Owner",
+            AppRoles.Approver => "Approver",
+            AppRoles.Auditor => "Auditor",
+            AppRoles.Requester => "Requester",
+            _ => role
+        }
+        : AppRoles.Label(role);
+
+    private void OnApprovalsChanged() =>
+        _ = InvokeAsync(async () =>
+        {
+            await RefreshCountAsync();
+            StateHasChanged();
+        });
+
+    private void OnNotificationsChanged() =>
+        _ = InvokeAsync(async () =>
+        {
+            await RefreshUnreadAsync();
+            StateHasChanged();
+        });
+
+    private void OnPortalSettingsChanged() =>
+        _ = InvokeAsync(StateHasChanged);
+
+    private void OnLanguageChanged() =>
+        _ = InvokeAsync(StateHasChanged);
+
+    private async Task RefreshCountAsync()
+    {
+        var stats = await Approvals.GetStatsAsync();
+        _pendingCount = stats.Pending;
+    }
+
+    private async Task RefreshUnreadAsync() =>
+        _unreadCount = await Notifications.GetUnreadCountAsync();
+
+    public void Dispose()
+    {
+        Approvals.Changed -= OnApprovalsChanged;
+        Notifications.Changed -= OnNotificationsChanged;
+        PortalSettings.Changed -= OnPortalSettingsChanged;
+        Lang.Changed -= OnLanguageChanged;
+    }
+}

@@ -1,0 +1,62 @@
+@page "/connexion"
+@attribute [AllowAnonymous]
+@layout EmptyLayout
+@inherits LocalizedPageBase
+@inject IConfiguration Configuration
+@inject PortalSettingsStore PortalSettings
+
+<PageTitle>@T("Connexion — Guichet des accès", "Sign in — Access Portal")</PageTitle>
+
+<div class="auth-page">
+    <div class="auth-card">
+        <div class="brand">
+            <span class="brand-mark" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+                    <circle cx="8" cy="12" r="3.2" />
+                    <path d="M11.2 12H21M17.5 12v2.6M20 12v2.2" />
+                </svg>
+            </span>
+            <span class="brand-text">
+                <strong>@PortalSettings.Current.PortalTitle</strong>
+                <small>@PortalSettings.Current.OrganizationName</small>
+            </span>
+        </div>
+
+        <p class="auth-eyebrow">@T("Authentification", "Authentication")</p>
+        <h1>@T("Connexion requise", "Sign-in Required")</h1>
+
+        @if (IsTestMode)
+        {
+            <p>
+                @T("Le mode de test local est actif. L'authentification de test est réservée aux tests automatisés et n'expose aucun utilisateur.",
+                   "Local test mode is active. Test authentication is reserved for automated tests and does not expose any user selector.")
+            </p>
+            <p class="auth-note">
+                @T("En production, l'authentification Windows intégrée remplace ce mode.",
+                   "In production, Windows Integrated Authentication replaces this mode.")
+            </p>
+        }
+        else
+        {
+            <p>
+                @T("Le Guichet des accès utilise l'authentification Windows intégrée. Votre session Windows doit être reconnue par le domaine.",
+                   "The Access Portal uses Windows Integrated Authentication. Your Windows session must be recognized by the domain.")
+            </p>
+            <a class="btn primary" href="/connexion/negocier">
+                @T("Se connecter avec Windows", "Sign in with Windows")
+            </a>
+            <p class="auth-note">
+                @T("Aucun mot de passe n'est saisi dans l'application. Si la négociation ne démarre pas, ouvrez cette page depuis un poste joint au domaine.",
+                   "No password is entered in this application. If negotiation does not start, open this page from a domain-joined workstation.")
+            </p>
+        }
+    </div>
+</div>
+
+@code {
+    private bool IsTestMode =>
+        string.Equals(
+            Configuration["Guichet:Authentication:Mode"],
+            GuichetAuthenticationOptions.TestMode,
+            StringComparison.OrdinalIgnoreCase);
+}

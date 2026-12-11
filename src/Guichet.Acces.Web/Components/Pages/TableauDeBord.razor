@@ -1,0 +1,344 @@
+@page "/"
+@page "/tableau-de-bord"
+@attribute [Authorize(Policy = "GuichetUser")]
+@inherits LocalizedPageBase
+@using Guichet.Acces.Application.Approvals
+@using Guichet.Acces.Application.Auditing
+@using Guichet.Acces.Application.Expirations
+@using Guichet.Acces.Domain.AccessRequests
+@inject ApprovalService Approvals
+@inject AccessRequestService Requests
+@inject IMembershipExpirationStore Expirations
+@inject IAuditLog Audit
+@inject ICurrentUserAccessor CurrentUser
+@inject TimeProvider Clock
+@inject DisplayClock DisplayClock
+
+<PageTitle>@T("Tableau de bord — Guichet des accès", "Dashboard — Access Portal")</PageTitle>
+
+<section class="hero">
+    <div>
+        <p class="hero-eyebrow">@T("Pilotage / Tableau de bord", "Overview / Dashboard")</p>
+        <h1>@Greeting</h1>
+        <p>
+            @T("Vue consolidée de vos demandes, de la file de traitement et des échéances d'adhésion. Les indicateurs respectent votre périmètre et vos rôles.",
+               "Consolidated view of your access requests, approval queue, and membership expirations. Indicators reflect your active scope and roles.")
+        </p>
+        <span class="hero-badge">@RoleSummary</span>
+    </div>
+    <div class="hero-search dashboard-links">
+        <a class="btn primary" href="/demandes">@T("Mes demandes", "My Requests")</a>
+        @if (CanApprove)
+        {
+            <a class="btn ghost" href="/approbations">@T("File d'approbation", "Approval Queue")</a>
+        }
+        @if (CanAudit)
+        {
+            <a class="btn ghost" href="/audit">@T("Journal d'audit", "Audit Log")</a>
+        }
+    </div>
+</section>
+
+<section class="stats" aria-label="@T("Indicateurs du tableau de bord", "Dashboard indicators")">
+    <div>
+        <span>@T("Mes demandes en attente", "My pending requests")</span>
+        <strong>@MyPending</strong>
+        @if (MyOverdue > 0)
+        {
+            <em class="badge amber">@MyOverdue @T("en retard", "overdue")</em>
+        }
+    </div>
+    <div>
+        <span>@T("File à traiter", "Queue to review")</span>
+        <strong>@_stats.Pending</strong>
+        @if (_stats.Overdue > 0)
+        {
+            <em class="badge amber">@_stats.Overdue @T("en retard", "overdue")</em>
+        }
+    </div>
+    <div>
+        <span>@T("Échéances actives", "Active expirations")</span>
+        <strong>@ActiveExpirations</strong>
+        @if (DueSoon > 0)
+        {
+            <em class="badge amber">@DueSoon @T("sous 7 jours", "within 7 days")</em>
+        }
+    </div>
+    <div>
+        <span>@T("Événements d'audit · 7 j", "Audit events · 7 d")</span>
+        <strong>@AuditEventsThisWeek</strong>
+        @if (CanAudit)
+        {
+            <em class="badge green">@T("Chaîne SHA-256 vérifiable", "Verifiable SHA-256 chain")</em>
+        }
+    </div>
+</section>
+
+<div class="workspace">
+    <section class="queue" aria-label="@T("Échéances et raccourcis", "Expirations and shortcuts")">
+        <header class="with-chip">
+            <h2>@T("Prochaines échéances", "Upcoming Expirations")</h2>
+            <span class="read-only-chip">@ExpirationScopeLabel</span>
+        </header>
+
+        @if (_expirations.Count == 0)
+        {
+            <p class="empty">@T("Aucune échéance active dans votre périmètre.", "No active expirations in your scope.")</p>
+        }
+        else
+        {
+            <div class="dashboard-expirations">
+                @foreach (var expiration in _expirations.Take(5))
+                {
+                    <article class="dashboard-expiration">
+                        <div>
+                            <strong>@expiration.GroupName</strong>
+                            <small>@expiration.MemberDisplayName · <span class="mono">@expiration.MemberIdentity</span></small>
+                        </div>
+                        <div class="dashboard-expiration-date">
+                            <span class="@(expiration.EndsAt <= Clock.GetUtcNow().AddDays(7) ? "overdue" : "")">
+                                @FormatDate(expiration.EndsAt)
+                            </span>
+                            <small>@Relative(expiration.EndsAt)</small>
+                        </div>
+                    </article>
+                }
+            </div>
+        }
+
+        <div class="dashboard-actions">
+            <a href="/notifications">@T("Consulter les notifications", "View notifications")</a>
+            @if (CanManageExpirations)
+            {
+                <a href="/expirations">@T("Planifier une échéance", "Schedule an expiration")</a>
+            }
+            @if (CanImport)
+            {
+                <a href="/imports">@T("Importer des adhésions", "Import memberships")</a>
+            }
+            @if (CanViewGroups)
+            {
+                <a href="/groupes">@T("Explorer les groupes", "Browse groups")</a>
+            }
+        </div>
+    </section>
+
+    <section class="detail" aria-label="@T("Activité récente", "Recent activity")">
+        <p class="eyebrow">@ActivityEyebrow</p>
+        <h2>@ActivityTitle</h2>
+        <p class="detail-sub">@ActivitySubtitle</p>
+
+        @if (_loading)
+        {
+            <p class="empty">@T("Chargement de l'activité…", "Loading activity…")</p>
+        }
+        else if (ActivityCount == 0)
+        {
+            <p class="empty">@ActivityEmpty</p>
+        }
+        else if (CanAudit)
+        {
+            <div class="activity-list">
+                @foreach (var entry in _recentAudit)
+                {
+                    <article class="activity-item">
+                        <span class="activity-dot @ResultClass(entry.Result)" aria-hidden="true"></span>
+                        <div>
+                            <strong>@entry.Action · @entry.GroupName</strong>
+                            <p>@entry.Actor → @entry.Target</p>
+                            <small>@FormatDateTime(entry.Timestamp) · @entry.Result</small>
+                        </div>
+                    </article>
+                }
+            </div>
+            <a class="link" href="/audit">@T("Ouvrir le journal complet", "Open full audit log")</a>
+        }
+        else if (CanApprove)
+        {
+            <div class="activity-list">
+                @foreach (var request in _recentVisible)
+                {
+                    <article class="activity-item">
+                        <span class="activity-dot @StatusClass(request.Status)" aria-hidden="true"></span>
+                        <div>
+                            <strong>@request.Id · @request.Scope</strong>
+                            <p>@request.RequesterName · @request.Duration</p>
+                            <small>@FormatDateTime(request.SubmittedAt) · @StatusLabel(request.Status)</small>
+                        </div>
+                    </article>
+                }
+            </div>
+            <a class="link" href="/approbations">@T("Ouvrir la file d'approbation", "Open approval queue")</a>
+        }
+        else
+        {
+            <div class="activity-list">
+                @foreach (var request in _mine.Take(5))
+                {
+                    <article class="activity-item">
+                        <span class="activity-dot @StatusClass(request.Status)" aria-hidden="true"></span>
+                        <div>
+                            <strong>@request.Id · @request.Scope</strong>
+                            <p>@request.Duration · @T("soumise le", "submitted on") @FormatDate(request.SubmittedAt)</p>
+                            <small>@StatusLabel(request.Status)</small>
+                        </div>
+                    </article>
+                }
+            </div>
+            <a class="link" href="/demandes">@T("Ouvrir mes demandes", "Open my requests")</a>
+        }
+    </section>
+</div>
+
+@code {
+    private static readonly TimeSpan AuditWindow = TimeSpan.FromDays(7);
+
+    private IReadOnlyList<AccessRequest> _mine = [];
+    private IReadOnlyList<AccessRequest> _recentVisible = [];
+    private IReadOnlyList<MembershipExpiration> _expirations = [];
+    private IReadOnlyList<AuditEntry> _recentAudit = [];
+    private QueueStats _stats = new(0, 0, 0, 0, null);
+    private CurrentUserContext? _user;
+    private int _auditEventsThisWeek;
+    private bool _loading = true;
+
+    private bool CanApprove => _user is not null
+        && (_user.HasRole(AppRoles.Approver)
+            || _user.HasRole(AppRoles.Owner)
+            || _user.HasRole(AppRoles.Auditor));
+
+    private bool CanAudit => _user?.HasRole(AppRoles.Auditor) == true;
+
+    private bool CanManageExpirations => _user?.HasRole(AppRoles.Owner) == true;
+
+    private bool CanImport => _user?.HasRole(AppRoles.Owner) == true;
+
+    private bool CanViewGroups => CanApprove;
+
+    private string Greeting => _user is null
+        ? T("Tableau de bord", "Dashboard")
+        : T($"Bonjour {_user.DisplayName}", $"Hello {_user.DisplayName}");
+
+    private string RoleSummary => _user is null || _user.Roles.Count == 0
+        ? T("Aucun rôle attribué", "No role assigned")
+        : string.Join(" · ", _user.Roles.Select(RoleLabel));
+
+    private string RoleLabel(string role) => role switch
+    {
+        AppRoles.Owner => T("Propriétaire", "Owner"),
+        AppRoles.Approver => T("Approbateur", "Approver"),
+        AppRoles.Auditor => T("Auditeur", "Auditor"),
+        AppRoles.Requester => T("Demandeur", "Requester"),
+        _ => AppRoles.Label(role)
+    };
+
+    private int MyPending => _mine.Count(request => request.IsPending);
+
+    private int MyOverdue => _mine.Count(request =>
+        request.IsPending && request.IsOverdue(Clock.GetUtcNow()));
+
+    private int ActiveExpirations => _expirations.Count(expiration => expiration.IsActive);
+
+    private int DueSoon => _expirations.Count(expiration =>
+        expiration.IsActive
+        && expiration.EndsAt > Clock.GetUtcNow()
+        && expiration.EndsAt <= Clock.GetUtcNow().AddDays(7));
+
+    private int AuditEventsThisWeek => CanAudit ? _auditEventsThisWeek : 0;
+
+    private string ExpirationScopeLabel => CanAudit
+        ? T("Tous les groupes", "All groups")
+        : CanManageExpirations ? T("Votre périmètre", "Your scope") : T("Consultation", "View only");
+
+    private string ActivityEyebrow => CanAudit
+        ? T("Gouvernance / Audit", "Governance / Audit")
+        : CanApprove ? T("Traitement / Dossiers", "Operations / Cases") : T("Traitement / Mes demandes", "Operations / My Requests");
+
+    private string ActivityTitle => CanAudit
+        ? T("Derniers événements d'audit", "Latest Audit Events")
+        : CanApprove ? T("Dossiers récents de votre périmètre", "Recent Cases in Your Scope") : T("Mes demandes récentes", "My Recent Requests");
+
+    private string ActivitySubtitle => CanAudit
+        ? T("Les cinq derniers événements du registre immuable.", "The five most recent entries in the immutable audit log.")
+        : CanApprove
+            ? T("Les cinq dossiers les plus récents que vous pouvez consulter.", "The five most recent cases visible in your scope.")
+            : T("Les cinq demandes les plus récentes que vous avez soumises.", "The five most recent requests you submitted.");
+
+    private string ActivityEmpty => CanAudit
+        ? T("Aucun événement d'audit n'a encore été consigné.", "No audit events have been recorded yet.")
+        : CanApprove ? T("Aucun dossier récent dans votre périmètre.", "No recent cases in your scope.") : T("Vous n'avez encore soumis aucune demande.", "You have not submitted any requests yet.");
+
+    private int ActivityCount => CanAudit
+        ? _recentAudit.Count
+        : CanApprove ? _recentVisible.Count : Math.Min(_mine.Count, 5);
+
+    protected override async Task OnInitializedAsync()
+    {
+        _user = await CurrentUser.GetAsync();
+        _mine = await Requests.GetMineAsync();
+        _stats = await Approvals.GetStatsAsync();
+
+        if (CanApprove)
+        {
+            _recentVisible = (await Approvals.GetVisibleAsync()).Take(5).ToArray();
+        }
+
+        var allExpirations = await Expirations.ListAsync();
+        _expirations = (CanAudit
+                ? allExpirations
+                : allExpirations.Where(expiration =>
+                    _user?.ManagedGroups.Contains(expiration.GroupName) == true))
+            .Where(expiration => expiration.IsActive)
+            .OrderBy(expiration => expiration.EndsAt)
+            .ToArray();
+
+        if (CanAudit)
+        {
+            var since = Clock.GetUtcNow().Subtract(AuditWindow);
+            var filter = new AuditFilter(From: since);
+            _auditEventsThisWeek = (await Audit.QueryPageAsync(filter, 1, 1)).Total;
+            _recentAudit = await Audit.QueryAsync(filter, 5);
+        }
+
+        _loading = false;
+    }
+
+    private string StatusLabel(RequestStatus status) => status switch
+    {
+        RequestStatus.Pending => T("En attente", "Pending"),
+        RequestStatus.Approved => T("Approuvée", "Approved"),
+        RequestStatus.Refused => T("Refusée", "Rejected"),
+        _ => status.ToString()
+    };
+
+    private static string StatusClass(RequestStatus status) => status switch
+    {
+        RequestStatus.Approved => "approved",
+        RequestStatus.Refused => "refused",
+        _ => "pending"
+    };
+
+    private static string ResultClass(string result) =>
+        result.Contains("échec", StringComparison.OrdinalIgnoreCase)
+        || result.Contains("refus", StringComparison.OrdinalIgnoreCase)
+            ? "refused"
+            : "approved";
+
+    private string FormatDate(DateTimeOffset value) =>
+        DisplayClock.FormatDate(value, Lang.IsEnglish);
+
+    private string FormatDateTime(DateTimeOffset value) =>
+        DisplayClock.FormatDateTime(value, Lang.IsEnglish);
+
+    private string Relative(DateTimeOffset value)
+    {
+        var days = (value - Clock.GetUtcNow()).TotalDays;
+        return days switch
+        {
+            <= 0 => T("Échéance atteinte", "Expired"),
+            < 1 => T("Moins d'une journée", "Less than a day"),
+            < 2 => T("Demain", "Tomorrow"),
+            _ => T($"Dans {Math.Ceiling(days)} jours", $"In {Math.Ceiling(days)} days")
+        };
+    }
+}

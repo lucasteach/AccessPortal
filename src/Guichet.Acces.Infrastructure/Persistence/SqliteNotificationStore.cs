@@ -1,0 +1,238 @@
+using Microsoft.Data.Sqlite;
+using Guichet.Acces.Application.Notifications;
+
+namespace Guichet.Acces.Infrastructure.Persistence;
+
+public sealed class SqliteNotificationStore(SqliteDatabase database) : INotificationStore
+{
+    public Task<bool> AddAsync(
+        AccessNotification notification,
+        CancellationToken cancellationToken = default)
+    {
+        using var connection = database.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText =
+            """
+            INSERT OR IGNORE INTO notifications
+                (id, recipient, request_id, kind, created_at, read_at, email_state, email_error,
+                 title, body, dedupe_key, email_attempts, email_next_attempt_at, email_sent_at)
+            VALUES
+                ($id, $recipient, $request, $kind, $created, $read, $emailState, $emailError,
+                 $title, $body, $dedupe, $attempts, $nextAttempt, $sentAt)
+            """;
+
+        command.Parameters.AddWithValue("$id", notification.Id);
+        command.Parameters.AddWithValue("$recipient", notification.RecipientEmail);
+        command.Parameters.AddWithValue(
+            "$request",
+            notification.RequestId is null ? DBNull.Value : notification.RequestId);
+        command.Parameters.AddWithValue("$kind", (int)notification.Kind);
+        command.Parameters.AddWithValue("$created", notification.CreatedAt.ToString("O"));
+        command.Parameters.AddWithValue(
+            "$read",
+            notification.ReadAt is { } read ? read.ToString("O") : DBNull.Value);
+        command.Parameters.AddWithValue("$emailState", notification.EmailState);
+        command.Parameters.AddWithValue(
+            "$emailError",
+            notification.EmailError is null ? DBNull.Value : notification.EmailError);
+        command.Parameters.AddWithValue("$title", notification.Title);
+        command.Parameters.AddWithValue("$body", notification.Body);
+        command.Parameters.AddWithValue(
+            "$dedupe",
+            notification.DedupeKey is null ? DBNull.Value : notification.DedupeKey);
+        command.Parameters.AddWithValue("$attempts", notification.EmailAttempts);
+        command.Parameters.AddWithValue(
+            "$nextAttempt",
+            notification.EmailNextAttemptAt is { } next ? next.ToString("O") : DBNull.Value);
+        command.Parameters.AddWithValue(
+            "$sentAt",
+            notification.EmailSentAt is { } sent ? sent.ToString("O") : DBNull.Value);
+
+        return Task.FromResult(command.ExecuteNonQuery() > 0);
+    }
+
+    public Task<IReadOnlyList<AccessNotification>> ListForAsync(
+        string recipientEmail,
+        CancellationToken cancellationToken = default)
+    {
+        using var connection = database.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText =
+            $"""
+            SELECT {SelectColumns}
+            FROM notifications
+            WHERE recipient = $recipient
+            ORDER BY CASE WHEN read_at IS NULL THEN 0 ELSE 1 END, created_at DESC
+            """;
+        command.Parameters.AddWithValue("$recipient", recipientEmail);
+        return Task.FromResult<IReadOnlyList<AccessNotification>>(ReadAll(command));
+    }
+
+    public Task<IReadOnlyList<AccessNotification>> ListDueEmailAsync(
+        DateTimeOffset now,
+        int limit,
+        CancellationToken cancellationToken = default)
+    {
+        using var connection = database.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText =
+            $"""
+            SELECT {SelectColumns}
+            FROM notifications
+            WHERE email_state IN ('pending', 'failed')
+              AND email_next_attempt_at IS NOT NULL
+              AND email_next_attempt_at <= $now
+            ORDER BY email_next_attempt_at, created_at
+            LIMIT $limit
+            """;
+        command.Parameters.AddWithValue("$now", now.ToString("O"));
+        command.Parameters.AddWithValue("$limit", limit);
+        return Task.FromResult<IReadOnlyList<AccessNotification>>(ReadAll(command));
+    }
+
+    public Task<int> CountUnreadAsync(
+        string recipientEmail,
+        CancellationToken cancellationToken = default)
+    {
+        using var connection = database.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText =
+            """
+            SELECT COUNT(*)
+            FROM notifications
+            WHERE recipient = $recipient AND read_at IS NULL
+            """;
+        command.Parameters.AddWithValue("$recipient", recipientEmail);
+        return Task.FromResult(Convert.ToInt32(command.ExecuteScalar()));
+    }
+
+    public Task MarkReadAsync(
+        string id,
+        string recipientEmail,
+        DateTimeOffset now,
+        CancellationToken cancellationToken = default)
+    {
+        using var connection = database.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText =
+            """
+            UPDATE notifications
+            SET read_at = $read
+            WHERE id = $id AND recipient = $recipient AND read_at IS NULL
+            """;
+        command.Parameters.AddWithValue("$read", now.ToString("O"));
+        command.Parameters.AddWithValue("$id", id);
+        command.Parameters.AddWithValue("$recipient", recipientEmail);
+        command.ExecuteNonQuery();
+        return Task.CompletedTask;
+    }
+
+    public Task MarkAllReadAsync(
+        string recipientEmail,
+        DateTimeOffset now,
+        CancellationToken cancellationToken = default)
+    {
+        using var connection = database.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText =
+            """
+            UPDATE notifications
+            SET read_at = $read
+            WHERE recipient = $recipient AND read_at IS NULL
+            """;
+        command.Parameters.AddWithValue("$read", now.ToString("O"));
+        command.Parameters.AddWithValue("$recipient", recipientEmail);
+        command.ExecuteNonQuery();
+        return Task.CompletedTask;
+    }
+
+    public Task UpdateEmailAsync(
+        string id,
+        string state,
+        string? error,
+        CancellationToken cancellationToken = default)
+    {
+        using var connection = database.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText =
+            """
+            UPDATE notifications
+            SET email_state = $state, email_error = $error
+            WHERE id = $id
+            """;
+        command.Parameters.AddWithValue("$state", state);
+        command.Parameters.AddWithValue("$error", error is null ? DBNull.Value : error);
+        command.Parameters.AddWithValue("$id", id);
+        command.ExecuteNonQuery();
+        return Task.CompletedTask;
+    }
+
+    public Task MarkEmailAttemptAsync(
+        string id,
+        string state,
+        string? error,
+        DateTimeOffset? nextAttemptAt,
+        DateTimeOffset? sentAt,
+        int attempts,
+        CancellationToken cancellationToken = default)
+    {
+        using var connection = database.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText =
+            """
+            UPDATE notifications
+            SET email_state = $state,
+                email_error = $error,
+                email_next_attempt_at = $nextAttempt,
+                email_sent_at = $sentAt,
+                email_attempts = $attempts
+            WHERE id = $id
+            """;
+        command.Parameters.AddWithValue("$state", state);
+        command.Parameters.AddWithValue("$error", error is null ? DBNull.Value : error);
+        command.Parameters.AddWithValue(
+            "$nextAttempt",
+            nextAttemptAt is { } next ? next.ToString("O") : DBNull.Value);
+        command.Parameters.AddWithValue(
+            "$sentAt",
+            sentAt is { } sent ? sent.ToString("O") : DBNull.Value);
+        command.Parameters.AddWithValue("$attempts", attempts);
+        command.Parameters.AddWithValue("$id", id);
+        command.ExecuteNonQuery();
+        return Task.CompletedTask;
+    }
+
+    private const string SelectColumns =
+        """
+        id, recipient, request_id, kind, created_at, read_at, email_state, email_error,
+        title, body, dedupe_key, email_attempts, email_next_attempt_at, email_sent_at
+        """;
+
+    private static IReadOnlyList<AccessNotification> ReadAll(SqliteCommand command)
+    {
+        var notifications = new List<AccessNotification>();
+        using var reader = command.ExecuteReader();
+        while (reader.Read())
+        {
+            notifications.Add(Read(reader));
+        }
+
+        return notifications;
+    }
+
+    private static AccessNotification Read(SqliteDataReader reader) => new(
+        reader.GetString(0),
+        reader.GetString(1),
+        reader.GetString(8),
+        reader.GetString(9),
+        reader.IsDBNull(2) ? null : reader.GetString(2),
+        (NotificationKind)reader.GetInt32(3),
+        DateTimeOffset.Parse(reader.GetString(4)),
+        reader.IsDBNull(5) ? null : DateTimeOffset.Parse(reader.GetString(5)),
+        reader.GetString(6),
+        reader.IsDBNull(7) ? null : reader.GetString(7),
+        reader.IsDBNull(10) ? null : reader.GetString(10),
+        reader.GetInt32(11),
+        reader.IsDBNull(12) ? null : DateTimeOffset.Parse(reader.GetString(12)),
+        reader.IsDBNull(13) ? null : DateTimeOffset.Parse(reader.GetString(13)));
+}

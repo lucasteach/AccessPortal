@@ -1,0 +1,399 @@
+@page "/roles-entra"
+@attribute [Authorize(Policy = "GuichetUser")]
+@inherits LocalizedPageBase
+@using Guichet.Acces.Application.Entra
+@using Guichet.Acces.Web.Formatting
+@inject EntraGovernanceService Entra
+@inject ICurrentUserAccessor CurrentUser
+@inject DisplayClock DisplayClock
+
+<PageTitle>@T("Rôles Entra — Guichet des accès", "Entra Roles — Access Portal")</PageTitle>
+
+<section class="hero">
+    <div>
+        <p class="hero-eyebrow">@T("Phase 2 · Gouvernance Entra ID", "Phase 2 · Entra ID Governance")</p>
+        <h1>@T("Rôles PIM, paquets d'accès et groupes Cloud", "PIM Roles, Access Packages & Cloud Groups")</h1>
+        <p>
+            @T("Activez un rôle d'annuaire éligible via PIM avec justification, numéro de ticket et MFA. Les attributions permanentes sont bloquées hors comptes de secours documentés (alerte SIEM), et les groupes synchronisés depuis AD restent gérés dans le module on-prem.",
+               "Activate an eligible Entra directory role via PIM with justification, ticket number, and MFA. Permanent privileged assignments are blocked outside documented break-glass accounts (SIEM alert), and AD-synced groups remain managed in the on-prem module.")
+        </p>
+        <span class="hero-badge">@T("Mode :", "Mode:") @ModeLabel</span>
+        <span class="hero-badge">@T("Écriture Entra :", "Entra Writes:") @(Entra.WritesEnabled ? T("active", "enabled") : T("lecture seule", "read-only"))</span>
+    </div>
+</section>
+
+@if (!Entra.IsEnabled)
+{
+    <div class="banner error" role="status">
+        <strong>@T("Module Entra ID désactivé", "Entra ID Module Disabled")</strong>
+        <span>@T("Configurez Guichet:Entra:Mode à Graph (ou Demo en développement) pour activer la phase 2.", "Configure Guichet:Entra:Mode to Graph (or Demo in development) to enable Phase 2.")</span>
+    </div>
+}
+else
+{
+    <section class="stats" aria-label="@T("Résumé Entra ID", "Entra ID summary")">
+        <div>
+            <span>@T("Rôles éligibles PIM", "PIM Eligible Roles")</span>
+            <strong>@_eligibilities.Count</strong>
+        </div>
+        <div>
+            <span>@T("Activations enregistrées", "Recorded Activations")</span>
+            <strong>@_activations.Count</strong>
+        </div>
+        <div>
+            <span>@T("Paquets d'accès", "Access Packages")</span>
+            <strong>@_packages.Count</strong>
+        </div>
+        <div>
+            <span>@T("Groupes hybrides protégés", "Protected Hybrid Groups")</span>
+            <strong>@_groups.Count(g => g.OnPremisesSyncEnabled)</strong>
+        </div>
+    </section>
+
+    @if (_bannerMessage is not null)
+    {
+        <div class="banner @(_bannerError ? "error" : "success")" role="status">
+            <strong>@(_bannerError ? T("Opération bloquée ou refusée", "Operation Blocked or Denied") : T("Opération effectuée", "Operation Completed"))</strong>
+            <span>@_bannerMessage</span>
+            @if (!string.IsNullOrWhiteSpace(_redirectUrl))
+            {
+                <a class="btn ghost" href="@_redirectUrl">@T("Ouvrir le module AD (/groupes)", "Open AD Module (/groupes)")</a>
+            }
+        </div>
+    }
+
+    <div class="workspace balanced">
+        <section class="queue" aria-label="@T("Activation de rôle PIM", "PIM role activation")">
+            <header class="with-chip">
+                <h2>@T("Activation PIM (REQ-08 / REQ-12)", "PIM Activation (REQ-08 / REQ-12)")</h2>
+                <span class="read-only-chip">@T($"Durée max : {Entra.MaxActivationHours} h", $"Max duration: {Entra.MaxActivationHours} h")</span>
+            </header>
+
+            <div class="request-form">
+                <label for="pim-role">@T("Rôle éligible Entra", "Eligible Entra Role")</label>
+                <select id="pim-role" @bind="_selectedRoleId">
+                    @foreach (var item in _eligibilities)
+                    {
+                        <option value="@item.RoleDefinitionId">
+                            @item.RoleDisplayName · @item.PrincipalUpn
+                        </option>
+                    }
+                </select>
+
+                <label for="pim-duration">@T("Durée d'activation (heures)", "Activation Duration (hours)")</label>
+                <input id="pim-duration" type="number" min="1" max="@Entra.MaxActivationHours" @bind="_durationHours" />
+
+                <label for="pim-ticket">@T("Numéro de ticket", "Ticket Number") <span>@T("Obligatoire (consigné au SIEM)", "Required (logged to SIEM)")</span></label>
+                <input id="pim-ticket" type="text" @bind="_ticketNumber" placeholder="@T("Ex. INC-2026-4821", "e.g. INC-2026-4821")" />
+
+                <label for="pim-justification">@T("Justification", "Justification") <span>@T("Obligatoire", "Required")</span></label>
+                <textarea id="pim-justification" @bind="_justification" maxlength="500"
+                          placeholder="@T("Décrivez l'intervention nécessitant le rôle privilégié.", "Describe the task requiring this privileged role.")"></textarea>
+
+                <label class="checkbox-row" for="pim-mfa">
+                    <input id="pim-mfa" type="checkbox" @bind="_mfaConfirmed" />
+                    <span>@T("Authentification multifacteur (MFA) validée pour cette session", "Multi-factor authentication (MFA) verified for this session")</span>
+                </label>
+
+                <label class="checkbox-row" for="pim-permanent">
+                    <input id="pim-permanent" type="checkbox" @bind="_attemptPermanent" />
+                    <span>@T("Demander une attribution permanente (bloqué hors compte de secours — REQ-12)", "Request permanent assignment (blocked outside break-glass — REQ-12)")</span>
+                </label>
+
+                <div class="actions">
+                    <button class="btn primary" type="button" @onclick="ActivatePimAsync" disabled="@(_busy || _eligibilities.Count == 0)">
+                        @T("Soumettre l'activation PIM", "Submit PIM Activation")
+                    </button>
+                </div>
+            </div>
+        </section>
+
+        <section class="queue" aria-label="@T("Paquets d'accès et garde groupes hybrides", "Access packages and hybrid group guard")">
+            <header class="with-chip">
+                <h2>@T("Paquets d'accès (REQ-09)", "Access Packages (REQ-09)")</h2>
+                <span class="read-only-chip">Entitlement Management</span>
+            </header>
+
+            <div class="request-form">
+                <label for="pkg-select">@T("Paquet d'accès publié", "Published Access Package")</label>
+                <select id="pkg-select" @bind="_selectedPackageId">
+                    @foreach (var pkg in _packages)
+                    {
+                        <option value="@pkg.Id">@pkg.DisplayName (@pkg.ExpirationDays @T("j", "d"))</option>
+                    }
+                </select>
+
+                <label for="pkg-reason">@T("Justification", "Justification")</label>
+                <textarea id="pkg-reason" @bind="_packageJustification" maxlength="500"
+                          placeholder="@T("Besoin métier pour ce paquet d'accès.", "Business need for this access package.")"></textarea>
+
+                <div class="actions">
+                    <button class="btn primary" type="button" @onclick="RequestPackageAsync" disabled="@(_busy || _packages.Count == 0)">
+                        @T("Demander le paquet d'accès", "Request Access Package")
+                    </button>
+                </div>
+            </div>
+
+            <header class="with-chip" style="margin-top: 1.5rem;">
+                <h2>@T("Groupes Entra et garde hybride (REQ-10)", "Entra Groups & Hybrid Guard (REQ-10)")</h2>
+                <span class="read-only-chip">@T("AD maître si synchronisé", "AD authoritative if synced")</span>
+            </header>
+
+            <div class="request-form">
+                <label for="entra-group">@T("Groupe Entra", "Entra Group")</label>
+                <select id="entra-group" @bind="_selectedGroupId">
+                    @foreach (var grp in _groups)
+                    {
+                        <option value="@grp.Id">@grp.DisplayName · @grp.SourceLabel</option>
+                    }
+                </select>
+
+                <label for="entra-member">@T("Membre à ajouter (UPN)", "Member to Add (UPN)")</label>
+                <input id="entra-member" type="text" @bind="_cloudMemberUpn" placeholder="prenom.nom@organisation.example" />
+
+                <label for="entra-reason">@T("Motif", "Reason")</label>
+                <input id="entra-reason" type="text" @bind="_cloudReason" placeholder="@T("Besoin d'accès cloud", "Cloud access need")" />
+
+                <div class="actions">
+                    <button class="btn primary" type="button" @onclick="AddCloudMemberAsync" disabled="@(_busy || _groups.Count == 0)">
+                        @T("Ajouter au groupe Entra", "Add to Entra Group")
+                    </button>
+                </div>
+            </div>
+        </section>
+    </div>
+
+    <section class="queue" style="margin-top: 1.5rem;" aria-label="@T("Activations PIM récentes", "Recent PIM activations")">
+        <header class="with-chip">
+            <h2>@T("Activations PIM récentes", "Recent PIM Activations")</h2>
+            <span class="read-only-chip">@T("Transmis au SIEM", "Sent to SIEM")</span>
+        </header>
+
+        @if (_activations.Count == 0)
+        {
+            <p class="empty">@T("Aucune activation PIM enregistrée dans cette session.", "No PIM activations recorded in this session.")</p>
+        }
+        else
+        {
+            <div class="table-wrap" role="region" aria-label="@T("Tableau des activations PIM", "PIM activations table")" tabindex="0">
+                <table>
+                    <thead>
+                        <tr>
+                            <th>@T("Rôle", "Role")</th>
+                            <th>@T("Compte", "Account")</th>
+                            <th>@T("Ticket", "Ticket")</th>
+                            <th>@T("Statut", "Status")</th>
+                            <th>@T("Expiration (locale / UTC)", "Expiration (local / UTC)")</th>
+                            <th>@T("Justification", "Justification")</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var act in _activations)
+                        {
+                            <tr>
+                                <td><strong>@act.RoleDisplayName</strong></td>
+                                <td>@act.PrincipalUpn</td>
+                                <td><code>@act.TicketNumber</code></td>
+                                <td><span class="status-pill @(act.IsBreakGlass ? "warn" : "ok")">@act.Status</span></td>
+                                <td>@(act.ExpiresAt is { } exp ? DisplayClock.FormatDateTimeWithUtc(exp, Lang.IsEnglish) : T("Permanent (secours)", "Permanent (break-glass)"))</td>
+                                <td>@act.Justification</td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        }
+    </section>
+}
+
+@code {
+    private CurrentUserContext? _user;
+    private IReadOnlyList<PimEligibility> _eligibilities = [];
+    private IReadOnlyList<PimActivationRecord> _activations = [];
+    private IReadOnlyList<AccessPackageSummary> _packages = [];
+    private IReadOnlyList<EntraGroupSummary> _groups = [];
+
+    private string _selectedRoleId = "";
+    private int _durationHours = 2;
+    private string _ticketNumber = "";
+    private string _justification = "";
+    private bool _mfaConfirmed = true;
+    private bool _attemptPermanent;
+
+    private string _selectedPackageId = "";
+    private string _packageJustification = "";
+
+    private string _selectedGroupId = "";
+    private string _cloudMemberUpn = "";
+    private string _cloudReason = "";
+
+    private bool _busy;
+    private bool _bannerError;
+    private string? _bannerMessage;
+    private string? _redirectUrl;
+
+    private string ModeLabel => Entra.Mode switch
+    {
+        EntraMode.Graph => "Microsoft Graph",
+        EntraMode.Demo => T("Démonstration", "Demo"),
+        _ => T("Désactivé", "Disabled")
+    };
+
+    protected override async Task OnInitializedAsync()
+    {
+        _user = await CurrentUser.GetAsync();
+        if (!Entra.IsEnabled)
+        {
+            return;
+        }
+
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        var warnings = new List<string>();
+
+        try
+        {
+            _groups = await Entra.ListGroupsAsync();
+        }
+        catch (Exception ex)
+        {
+            _groups = [];
+            warnings.Add($"Groupes Entra indisponibles ({ex.Message})");
+        }
+
+        try
+        {
+            _eligibilities = await Entra.ListPimEligibilitiesAsync();
+            _activations = await Entra.ListPimActivationsAsync();
+        }
+        catch (Exception ex)
+        {
+            _eligibilities = [];
+            _activations = [];
+            warnings.Add($"PIM indisponible — vérifiez la licence Entra ID P2 et les permissions RoleManagement ({ex.Message})");
+        }
+
+        try
+        {
+            _packages = await Entra.ListAccessPackagesAsync();
+        }
+        catch (Exception ex)
+        {
+            _packages = [];
+            warnings.Add($"Paquets d'accès indisponibles — vérifiez la licence Entra ID P2 et EntitlementManagement.ReadWrite.All ({ex.Message})");
+        }
+
+        if (warnings.Count > 0 && _bannerMessage is null)
+        {
+            _bannerError = true;
+            _bannerMessage = string.Join(" · ", warnings);
+        }
+
+        if (string.IsNullOrEmpty(_selectedRoleId) && _eligibilities.Count > 0)
+        {
+            _selectedRoleId = _eligibilities[0].RoleDefinitionId;
+        }
+
+        if (string.IsNullOrEmpty(_selectedPackageId) && _packages.Count > 0)
+        {
+            _selectedPackageId = _packages[0].Id;
+        }
+
+        if (string.IsNullOrEmpty(_selectedGroupId) && _groups.Count > 0)
+        {
+            _selectedGroupId = _groups[0].Id;
+        }
+    }
+
+    private async Task ActivatePimAsync()
+    {
+        _busy = true;
+        _redirectUrl = null;
+        try
+        {
+            var selected = _eligibilities.FirstOrDefault(e => e.RoleDefinitionId == _selectedRoleId);
+            var roleName = selected?.RoleDisplayName ?? "";
+            var upn = selected?.PrincipalUpn ?? _user?.Email ?? "";
+
+            var result = await Entra.RequestPimActivationAsync(new PimActivationRequest(
+                RoleDefinitionId: _selectedRoleId,
+                RoleDisplayName: roleName,
+                PrincipalUpn: upn,
+                Justification: _justification,
+                TicketNumber: _ticketNumber,
+                MfaConfirmed: _mfaConfirmed,
+                DurationHours: _durationHours,
+                IsPermanentAttempt: _attemptPermanent));
+
+            _bannerError = !result.Succeeded;
+            _bannerMessage = result.Message;
+
+            if (result.Succeeded)
+            {
+                _justification = "";
+                _ticketNumber = "";
+                _attemptPermanent = false;
+                await LoadAsync();
+            }
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private async Task RequestPackageAsync()
+    {
+        _busy = true;
+        _redirectUrl = null;
+        try
+        {
+            var result = await Entra.RequestAccessPackageAsync(
+                _selectedPackageId,
+                _user?.Email,
+                _packageJustification);
+
+            _bannerError = !result.Succeeded;
+            _bannerMessage = result.Message;
+
+            if (result.Succeeded)
+            {
+                _packageJustification = "";
+            }
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private async Task AddCloudMemberAsync()
+    {
+        _busy = true;
+        _redirectUrl = null;
+        try
+        {
+            var result = await Entra.AddCloudGroupMemberAsync(
+                _selectedGroupId,
+                _cloudMemberUpn,
+                _cloudReason);
+
+            _bannerError = !result.Succeeded;
+            _bannerMessage = result.Message;
+            _redirectUrl = result.RedirectUrl;
+
+            if (result.Succeeded)
+            {
+                _cloudMemberUpn = "";
+                _cloudReason = "";
+            }
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+}

@@ -1,0 +1,371 @@
+@page "/imports"
+@attribute [Authorize(Policy = "GuichetOwner")]
+@inherits LocalizedPageBase
+@using System.Text
+@inject BulkImportService Importer
+@inject DisplayClock DisplayClock
+@inject IConfiguration Configuration
+
+<PageTitle>@T("Import CSV — Guichet des accès", "CSV Import — Access Portal")</PageTitle>
+
+<section class="hero">
+    <div>
+        <p class="hero-eyebrow">@T("Gouvernance / Import CSV", "Governance / CSV Import")</p>
+        <h1>@T("Opérations en masse", "Bulk Operations")</h1>
+        <p>
+            @T("Déposez un lot d'ajouts et de retraits d'adhésions. La simulation valide chaque ligne sans écrire dans l'annuaire ; l'exécution est atomique et entièrement journalisée.",
+               "Upload a batch of membership additions and removals. Simulation validates every row without writing to the directory; execution is atomic and fully audited.")
+        </p>
+        <span class="hero-badge">@T("Propriétaire · simulation obligatoire", "Owner · dry-run required")</span>
+    </div>
+    <div class="hero-search">
+        <a class="btn ghost" href="/imports/modele-import.csv" download>@T("Télécharger le modèle CSV", "Download CSV Template")</a>
+        <span class="hint">@T($"UTF-8 · séparateur virgule ou point-virgule · {MaxRows} lignes maximum", $"UTF-8 · comma or semicolon delimited · max {MaxRows} rows")</span>
+    </div>
+</section>
+
+<section class="stats" aria-label="@T("Résumé du lot simulé", "Simulated batch summary")">
+    <div>
+        <span>@T("Lignes lues", "Rows Read")</span>
+        <strong>@(_plan?.Rows.Count ?? 0)</strong>
+    </div>
+    <div>
+        <span>@T("Valides", "Valid")</span>
+        <strong>@(_plan?.ValidCount ?? 0)</strong>
+    </div>
+    <div>
+        <span>@T("Invalides", "Invalid")</span>
+        <strong>@(_plan?.InvalidCount ?? 0)</strong>
+    </div>
+    <div>
+        <span>@T("Taille maximale", "Max File Size")</span>
+        <strong class="stat-text">@MaxFileLabel</strong>
+        <em class="badge neutral">CSV</em>
+    </div>
+</section>
+
+@if (_error is not null)
+{
+    <div class="banner error" role="alert">
+        <strong>@T("Import impossible", "Import Failed")</strong>
+        <span>@_error</span>
+        <button type="button" class="link" @onclick="ClearAsync">@T("Réinitialiser", "Reset")</button>
+    </div>
+}
+
+@if (_plan?.Error is { } planError)
+{
+    <div class="banner error" role="alert">
+        <strong>@T("Simulation refusée", "Simulation Rejected")</strong>
+        <span>@planError</span>
+    </div>
+}
+
+<div class="workspace">
+    <section class="queue" aria-label="@T("Dépôt du fichier CSV", "CSV file upload")">
+        <header class="with-chip">
+            <h2>@T("Fichier du lot", "Batch File")</h2>
+            <span class="read-only-chip">@T("Aucune écriture avant exécution", "No writes before execution")</span>
+        </header>
+
+        <div class="import-form">
+            <label class="import-drop" for="csv-file">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+                    <path d="M12 16V4M7.5 8.5L12 4l4.5 4.5" />
+                    <path d="M4 15v3.5A1.5 1.5 0 0 0 5.5 20h13a1.5 1.5 0 0 0 1.5-1.5V15" />
+                </svg>
+                <strong>@(_fileName ?? T("Choisir un fichier CSV", "Choose a CSV file"))</strong>
+                <small>@FileHint</small>
+                <InputFile @key="_inputKey"
+                           id="csv-file"
+                           accept=".csv,text/csv"
+                           OnChange="OnFileSelectedAsync" />
+            </label>
+
+            <div class="import-format">
+                <p class="eyebrow">@T("Format attendu", "Expected Format")</p>
+                <table>
+                    <thead>
+                        <tr>
+                            <th>@T("Colonne", "Column")</th>
+                            <th>@T("Valeurs", "Values")</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <tr>
+                            <td><code>action</code></td>
+                            <td><code>ajouter</code> @T("ou", "or") <code>retirer</code></td>
+                        </tr>
+                        <tr>
+                            <td><code>groupe</code></td>
+                            <td>@T("Nom exact du groupe géré", "Exact name of managed group")</td>
+                        </tr>
+                        <tr>
+                            <td><code>membre</code></td>
+                            <td>@T("sAMAccountName, courriel ou DN", "sAMAccountName, email, or DN")</td>
+                        </tr>
+                        <tr>
+                            <td><code>motif</code></td>
+                            <td>@T("Raison de l'opération, consignée au registre", "Operation rationale recorded in audit log")</td>
+                        </tr>
+                    </tbody>
+                </table>
+                <p class="fine">
+                    <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
+                        <circle cx="10" cy="10" r="7.5" />
+                        <path d="M10 9v4.5M10 6.5v.6" />
+                    </svg>
+                    @T("Les doublons, les comptes inconnus, les non-membres et l'auto-ajout sont refusés dès la simulation.",
+                       "Duplicates, unknown accounts, non-members, and self-additions are rejected during simulation.")
+                </p>
+            </div>
+
+            <div class="actions">
+                <button class="btn primary" type="button" @onclick="SimulateAsync" disabled="@(_busy || _content.Length == 0)">
+                    @T("Simuler le lot", "Simulate Batch")
+                </button>
+                <button class="link" type="button" @onclick="ClearAsync" disabled="@_busy">@T("Réinitialiser", "Reset")</button>
+            </div>
+
+            @if (_plan is { Error: null } plan)
+            {
+                <label class="confirm">
+                    <input type="checkbox" @bind="_confirmed" disabled="@(!plan.CanExecute || _execution?.Succeeded == true)" />
+                    <span>
+                        @T($"Je confirme l'exécution de {plan.ValidCount} opération(s). En cas d'échec, les opérations déjà appliquées seront compensées.",
+                           $"I confirm executing {plan.ValidCount} operation(s). On failure, previously applied changes will be rolled back.")
+                    </span>
+                </label>
+
+                <button class="btn danger execute"
+                        type="button"
+                        @onclick="ExecuteAsync"
+                        disabled="@(_busy || !_confirmed || !plan.CanExecute || _execution?.Succeeded == true)">
+                    @T("Exécuter le lot", "Execute Batch")
+                </button>
+            }
+        </div>
+    </section>
+
+    <section class="detail import-report" aria-label="@T("Rapport de simulation", "Simulation report")">
+        <p class="eyebrow">@T("Rapport", "Report")</p>
+        <h2>@T("Validation du lot", "Batch Validation")</h2>
+        <p class="detail-sub">
+            @if (_execution is { } execution)
+            {
+                <span class="@(execution.Succeeded ? "report-ok" : "report-failed")">@execution.Message</span>
+            }
+            else if (_plan is null)
+            {
+                <span>@T("Aucun lot simulé. Déposez un fichier pour commencer.", "No batch simulated yet. Upload a CSV file to begin.")</span>
+            }
+            else if (_plan.Error is not null)
+            {
+                <span>@T("La simulation n'a pas produit de rapport exploitable.", "Simulation did not produce a valid report.")</span>
+            }
+            else
+            {
+                <span>@T($"Lot {_plan.BatchId} · simulé à {FormatTime(_plan.SimulatedAt)}", $"Batch {_plan.BatchId} · simulated at {FormatTime(_plan.SimulatedAt)}")</span>
+            }
+        </p>
+
+        @if (_execution is { Notes.Count: > 0 } result)
+        {
+            <ul class="import-notes">
+                @foreach (var note in result.Notes)
+                {
+                    <li>@note</li>
+                }
+            </ul>
+        }
+
+        @if (_plan is { Rows.Count: > 0 } report)
+        {
+            <div class="import-table-wrap" role="region" aria-label="@T("Résultats de l'import", "Import results")" tabindex="0">
+                <table class="import-table">
+                    <thead>
+                        <tr>
+                            <th>@T("Ligne", "Row")</th>
+                            <th>@T("Action", "Action")</th>
+                            <th>@T("Groupe · membre", "Group · Member")</th>
+                            <th>@T("Résultat", "Result")</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var row in report.Rows)
+                        {
+                            <tr class="@(row.IsValid ? "" : "invalid")">
+                                <td class="mono">@row.Line</td>
+                                <td>@ActionLabel(row.Action)</td>
+                                <td>
+                                    <strong>@row.GroupName</strong>
+                                    <small>
+                                        @(row.MemberDisplayName ?? row.MemberIdentity)
+                                        @if (row.MemberDisplayName is not null && row.MemberDisplayName != row.MemberIdentity)
+                                        {
+                                            <span class="mono"> · @row.MemberIdentity</span>
+                                        }
+                                    </small>
+                                </td>
+                                <td>
+                                    <span class="status @(row.IsValid ? "approved" : "refused")">
+                                        @(row.IsValid ? T("Valide", "Valid") : T("Invalide", "Invalid"))
+                                    </span>
+                                    <small>@row.Message</small>
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        }
+        else if (_plan is { Error: null })
+        {
+            <p class="empty">@T("Aucune ligne exploitable dans ce fichier.", "No usable rows in this file.")</p>
+        }
+        else if (_plan is null)
+        {
+            <div class="import-placeholder">
+                <span class="stamp read-only">SIMULATION</span>
+                <p>
+                    @T("La simulation vérifie l'appartenance au périmètre, l'existence des comptes, les doublons et l'état actuel des adhésions. Elle n'écrit ni dans AD ni dans le registre d'audit.",
+                       "Simulation checks group scope, account existence, duplicates, and current membership state. It writes neither to AD nor to the audit log.")
+                </p>
+            </div>
+        }
+    </section>
+</div>
+
+@code {
+    private string? _fileName;
+    private string _content = "";
+    private BulkImportPlan? _plan;
+    private BulkImportExecution? _execution;
+    private string? _error;
+    private bool _busy;
+    private bool _confirmed;
+    private string _inputKey = Guid.NewGuid().ToString("N");
+
+    private int MaxRows => Configuration.GetValue("Guichet:Imports:MaxRows", 500);
+
+    private long MaxFileBytes => Configuration.GetValue("Guichet:Imports:MaxFileBytes", 1_048_576L);
+
+    private string MaxFileLabel => $"{MaxFileBytes / 1024} {T("Ko", "KB")}";
+
+    private string FileHint => _fileName is null
+        ? T($"CSV UTF-8 · {MaxFileLabel} maximum", $"UTF-8 CSV · {MaxFileLabel} max")
+        : T($"{_content.Length} caractères lus · simulez pour valider", $"{_content.Length} characters read · simulate to validate");
+
+    private async Task OnFileSelectedAsync(InputFileChangeEventArgs args)
+    {
+        _error = null;
+        _plan = null;
+        _execution = null;
+        _confirmed = false;
+
+        var file = args.File;
+        if (file.Size > MaxFileBytes)
+        {
+            _error = $"Le fichier dépasse la taille maximale de {MaxFileLabel}.";
+            await ResetInputAsync();
+            return;
+        }
+
+        try
+        {
+            await using var stream = file.OpenReadStream(MaxFileBytes);
+            using var reader = new StreamReader(stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
+            _content = await reader.ReadToEndAsync();
+            _fileName = file.Name;
+
+            if (string.IsNullOrWhiteSpace(_content))
+            {
+                _error = "Le fichier sélectionné est vide.";
+            }
+        }
+        catch (Exception exception)
+        {
+            _error = $"Lecture du fichier impossible : {exception.Message}";
+            await ResetInputAsync();
+        }
+    }
+
+    private async Task SimulateAsync()
+    {
+        if (_busy || _content.Length == 0)
+        {
+            return;
+        }
+
+        _busy = true;
+        _error = null;
+        _execution = null;
+        _confirmed = false;
+
+        try
+        {
+            _plan = await Importer.SimulateAsync(_fileName ?? "import.csv", _content);
+        }
+        catch (DirectoryUnavailableException exception)
+        {
+            _error = exception.Message;
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private async Task ExecuteAsync()
+    {
+        if (_busy || _plan is null || !_confirmed)
+        {
+            return;
+        }
+
+        _busy = true;
+        _error = null;
+
+        try
+        {
+            _execution = await Importer.ExecuteAsync(_fileName ?? "import.csv", _content);
+            _plan = _execution.Plan;
+            _confirmed = false;
+        }
+        catch (DirectoryUnavailableException exception)
+        {
+            _error = exception.Message;
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private async Task ClearAsync()
+    {
+        _fileName = null;
+        _content = "";
+        _plan = null;
+        _execution = null;
+        _error = null;
+        _confirmed = false;
+        await ResetInputAsync();
+    }
+
+    private Task ResetInputAsync()
+    {
+        _inputKey = Guid.NewGuid().ToString("N");
+        return Task.CompletedTask;
+    }
+
+    private string ActionLabel(BulkImportAction? action) => action switch
+    {
+        BulkImportAction.Add => T("Ajouter", "Add"),
+        BulkImportAction.Remove => T("Retirer", "Remove"),
+        _ => "—"
+    };
+
+    private string FormatTime(DateTimeOffset value) =>
+        DisplayClock.FormatDateTime(value, Lang.IsEnglish);
+}

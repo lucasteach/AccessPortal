@@ -1,0 +1,36 @@
+# CI gate SDD (REQ-CLI09) — bloquant sur erreur, tolérant aux warnings.
+name: sdd-lint
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - name: tests SDD (régressions protégées par le gate)
+        run: |
+          if [ -f tests/Sdd.Tests/Sdd.Tests.csproj ]; then
+            dotnet run --project tests/Sdd.Tests
+          else
+            echo "pas de tests/Sdd.Tests dans ce projet — skip"
+          fi
+      - name: sdd lint --ci
+        run: |
+          if [ -f src/Sdd.Cli/Sdd.Cli.csproj ]; then
+            dotnet run --project src/Sdd.Cli -- lint --ci
+          elif command -v sdd >/dev/null 2>&1; then
+            sdd lint --ci   # CLI déjà installée (dotnet tool install -g sdd)
+          elif [ -f tools/sdd/sdd.1.1.0.nupkg ]; then
+            # CLI vendorisée (47 Ko) : installation locale, sans dépendre de nuget.org
+            dotnet tool install --tool-path .sdd-tool sdd --version 1.1.0 \
+              --add-source "$PWD/tools/sdd" --ignore-failed-sources
+            ./.sdd-tool/sdd lint --ci
+          else
+            echo '::error title=CI SDD::CLI « sdd » introuvable : vendoriser tools/sdd/sdd.1.1.0.nupkg ou installer l outil (dotnet tool install -g sdd --add-source <feed>).' >&2
+            exit 2
+          fi

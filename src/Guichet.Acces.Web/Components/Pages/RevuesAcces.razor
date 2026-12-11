@@ -1,0 +1,258 @@
+@page "/revues-acces"
+@attribute [Authorize(Policy = "GuichetGovernance")]
+@inherits LocalizedPageBase
+@using Guichet.Acces.Application.Entra
+@inject EntraGovernanceService Entra
+@inject ICurrentUserAccessor CurrentUser
+
+<PageTitle>@T("Revues d'accès — Guichet des accès", "Access Reviews — Access Portal")</PageTitle>
+
+<section class="hero">
+    <div>
+        <p class="hero-eyebrow">@T("Phase 2 · Gouvernance Entra ID", "Phase 2 · Entra ID Governance")</p>
+        <h1>@T("Revues d'accès périodiques", "Periodic Access Reviews")</h1>
+        <p>
+            @T("Certifiez ou révoquez les accès Entra ID dans le cadre des campagnes périodiques (REQ-11). Chaque décision est consignée au registre d'audit immuable et exportable en CSV.",
+               "Certify or revoke Entra ID access within periodic review campaigns (REQ-11). Every decision is recorded in the immutable audit log and exportable to CSV.")
+        </p>
+        <span class="hero-badge">@(CanDecide ? T("Propriétaire", "Owner") : T("Lecture seule", "Read-only"))</span>
+    </div>
+    <div class="hero-search">
+        @if (_selectedReview is not null)
+        {
+            <a class="btn ghost" href="/revues-acces/@_selectedReview.Id/export.csv">
+                @T("Exporter les preuves CSV", "Export CSV Evidence")
+            </a>
+        }
+    </div>
+</section>
+
+@if (!Entra.IsEnabled)
+{
+    <div class="banner error" role="status">
+        <strong>@T("Module Entra ID désactivé", "Entra ID Module Disabled")</strong>
+        <span>@T("Configurez Guichet:Entra:Mode à Graph (ou Demo en développement) pour afficher les revues d'accès.", "Configure Guichet:Entra:Mode to Graph (or Demo in development) to view access reviews.")</span>
+    </div>
+}
+else
+{
+    @if (_selectedReview is not null)
+    {
+        <section class="stats" aria-label="@T("Avancement de la revue", "Review progress")">
+            <div>
+                <span>@T("Total", "Total")</span>
+                <strong>@_selectedReview.TotalDecisions</strong>
+            </div>
+            <div>
+                <span>@T("En attente", "Pending")</span>
+                <strong>@_selectedReview.PendingDecisions</strong>
+            </div>
+            <div>
+                <span>@T("Certifiés", "Certified")</span>
+                <strong>@_selectedReview.CertifiedCount</strong>
+            </div>
+            <div>
+                <span>@T("Révoqués", "Revoked")</span>
+                <strong>@_selectedReview.RevokedCount</strong>
+            </div>
+        </section>
+    }
+
+    @if (_bannerMessage is not null)
+    {
+        <div class="banner @(_bannerError ? "error" : "success")" role="status">
+            <strong>@(_bannerError ? T("Opération impossible", "Operation Failed") : T("Décision enregistrée", "Decision Recorded"))</strong>
+            <span>@_bannerMessage</span>
+        </div>
+    }
+
+    <section class="queue" aria-label="@T("Décisions de revue d'accès", "Access review decisions")">
+        <header class="with-chip">
+            <h2>@(_selectedReview?.DisplayName ?? T("Aucune revue active", "No active review"))</h2>
+            <span class="read-only-chip">@(CanDecide ? T("Certification propriétaire", "Owner Certification") : T("Lecture seule", "Read-only"))</span>
+        </header>
+
+        @if (_reviews.Count > 1)
+        {
+            <div class="request-form">
+                <label for="review-select">@T("Campagne de revue", "Review Campaign")</label>
+                <select id="review-select" @bind="_selectedReviewId" @bind:after="LoadDecisionsAsync">
+                    @foreach (var rev in _reviews)
+                    {
+                        <option value="@rev.Id">@rev.DisplayName (@rev.Status)</option>
+                    }
+                </select>
+            </div>
+        }
+
+        @if (CanDecide)
+        {
+            <div class="request-form">
+                <label for="review-justification">@T("Justification de la décision", "Decision Justification") <span>@T("Obligatoire", "Required")</span></label>
+                <input id="review-justification" type="text" @bind="_justification"
+                       placeholder="@T("Ex. Membre toujours actif dans l'équipe ou fin de mandat.", "e.g. Member still active on team, or assignment ended.")" />
+            </div>
+        }
+        else
+        {
+            <p class="read-only-note">
+                @T("Lecture seule : seul un propriétaire peut certifier ou révoquer les accès d'une revue.",
+                   "Read-only: only an Owner can certify or revoke access in a review campaign.")
+            </p>
+        }
+
+        @if (_decisions.Count == 0)
+        {
+            <p class="empty">@T("Aucune décision à afficher pour cette campagne.", "No decisions to display for this campaign.")</p>
+        }
+        else
+        {
+            <div class="table-wrap" role="region" aria-label="@T("Tableau des décisions de revue d'accès", "Access review decisions table")" tabindex="0">
+                <table>
+                    <thead>
+                        <tr>
+                            <th>@T("Utilisateur", "User")</th>
+                            <th>@T("Accès examiné", "Reviewed Access")</th>
+                            <th>@T("Décision", "Decision")</th>
+                            <th>@T("Justification", "Justification")</th>
+                            @if (CanDecide)
+                            {
+                                <th>@T("Actions", "Actions")</th>
+                            }
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var item in _decisions)
+                        {
+                            <tr>
+                                <td>
+                                    <strong>@item.PrincipalDisplayName</strong>
+                                    <small>@item.PrincipalUpn</small>
+                                </td>
+                                <td>@item.AccessName</td>
+                                <td><span class="status-pill @DecisionClass(item.Decision)">@DecisionLabel(item.Decision)</span></td>
+                                <td>@(item.Justification ?? "—")</td>
+                                @if (CanDecide)
+                                {
+                                    <td>
+                                        <div class="table-actions">
+                                            <button class="btn primary" type="button" disabled="@_busy"
+                                                    @onclick="() => DecideAsync(item.Id, AccessReviewDecisionKind.Approved)">
+                                                @T("Certifier", "Certify")
+                                            </button>
+                                            <button class="btn ghost" type="button" disabled="@_busy"
+                                                    @onclick="() => DecideAsync(item.Id, AccessReviewDecisionKind.Denied)">
+                                                @T("Révoquer", "Revoke")
+                                            </button>
+                                        </div>
+                                    </td>
+                                }
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        }
+    </section>
+}
+
+@code {
+    private CurrentUserContext? _user;
+    private IReadOnlyList<AccessReviewSummary> _reviews = [];
+    private IReadOnlyList<AccessReviewDecisionItem> _decisions = [];
+    private AccessReviewSummary? _selectedReview;
+    private string _selectedReviewId = "";
+    private string _justification = "";
+    private bool _busy;
+    private bool _bannerError;
+    private string? _bannerMessage;
+
+    private bool CanDecide => _user?.HasRole(AppRoles.Owner) == true;
+
+    protected override async Task OnInitializedAsync()
+    {
+        _user = await CurrentUser.GetAsync();
+        if (!Entra.IsEnabled)
+        {
+            return;
+        }
+
+        await LoadReviewsAsync();
+    }
+
+    private async Task LoadReviewsAsync()
+    {
+        try
+        {
+            _reviews = await Entra.ListAccessReviewsAsync();
+            if (string.IsNullOrEmpty(_selectedReviewId) && _reviews.Count > 0)
+            {
+                _selectedReviewId = _reviews[0].Id;
+            }
+
+            _selectedReview = _reviews.FirstOrDefault(r => r.Id == _selectedReviewId) ?? _reviews.FirstOrDefault();
+            await LoadDecisionsAsync();
+        }
+        catch (Exception ex)
+        {
+            _reviews = [];
+            _decisions = [];
+            _selectedReview = null;
+            _bannerError = true;
+            _bannerMessage = $"Revues d'accès indisponibles — vérifiez la licence Entra ID P2 et AccessReview.ReadWrite.All ({ex.Message})";
+        }
+    }
+
+    private async Task LoadDecisionsAsync()
+    {
+        _selectedReview = _reviews.FirstOrDefault(r => r.Id == _selectedReviewId) ?? _reviews.FirstOrDefault();
+        _decisions = _selectedReview is null
+            ? []
+            : await Entra.ListAccessReviewDecisionsAsync(_selectedReview.Id);
+    }
+
+    private async Task DecideAsync(string decisionId, AccessReviewDecisionKind decision)
+    {
+        if (_selectedReview is null)
+        {
+            return;
+        }
+
+        _busy = true;
+        try
+        {
+            var result = await Entra.RecordReviewDecisionAsync(
+                _selectedReview.Id,
+                decisionId,
+                decision,
+                _justification);
+
+            _bannerError = !result.Succeeded;
+            _bannerMessage = result.Message;
+
+            if (result.Succeeded)
+            {
+                _justification = "";
+                await LoadReviewsAsync();
+            }
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private string DecisionLabel(AccessReviewDecisionKind decision) => decision switch
+    {
+        AccessReviewDecisionKind.Approved => T("Certifié", "Certified"),
+        AccessReviewDecisionKind.Denied => T("Révoqué", "Revoked"),
+        _ => T("En attente", "Pending")
+    };
+
+    private static string DecisionClass(AccessReviewDecisionKind decision) => decision switch
+    {
+        AccessReviewDecisionKind.Approved => "ok",
+        AccessReviewDecisionKind.Denied => "bad",
+        _ => "warn"
+    };
+}

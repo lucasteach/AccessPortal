@@ -1,0 +1,41 @@
+@inherits LocalizedPageBase
+@inject AuthenticationStateProvider AuthenticationStateProvider
+
+<div class="auth-message" role="alert">
+    <p class="auth-eyebrow">@T("Contrôle d'accès", "Access Control")</p>
+    <h1>@T("Accès refusé", "Access Denied")</h1>
+
+    @if (_authenticated)
+    {
+        <p>
+            @T("Votre compte est authentifié, mais il ne porte aucun des rôles requis (Approbateur, Propriétaire ou Auditeur) ou son périmètre ne couvre pas cette page.",
+               "Your account is authenticated, but it does not carry any of the required roles (Approver, Owner, or Auditor) or its scope does not cover this page.")
+        </p>
+    }
+    else
+    {
+        <p>@T("L'authentification est requise pour accéder au Guichet des accès.", "Authentication is required to access the Access Portal.")</p>
+    }
+
+    @if (!_authenticated)
+    {
+        <a class="btn primary" href="/connexion">@T("Se connecter", "Sign in")</a>
+    }
+    else
+    {
+        <p class="auth-hint">
+            @T("Si vous pensez que ce refus est une erreur, contactez l'équipe de gouvernance des accès.",
+               "If you believe this denial is in error, contact your access governance team.")
+        </p>
+    }
+</div>
+
+@code {
+    private bool _authenticated;
+
+    protected override async Task OnInitializedAsync()
+    {
+        var state = await AuthenticationStateProvider.GetAuthenticationStateAsync();
+        _authenticated = state.User.Identity?.IsAuthenticated == true;
+    }
+}

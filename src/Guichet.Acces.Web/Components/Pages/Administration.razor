@@ -1,0 +1,557 @@
+@page "/administration"
+@attribute [Authorize(Policy = "GuichetGovernance")]
+@inherits LocalizedPageBase
+@using System.Text.Json
+@using Guichet.Acces.Application.Entra
+@using Guichet.Acces.Application.Maintenance
+@using Guichet.Acces.Infrastructure.Persistence
+@using Microsoft.AspNetCore.Components.Forms
+@using Microsoft.Extensions.Diagnostics.HealthChecks
+@using Microsoft.Extensions.Options
+@inject HealthCheckService HealthChecks
+@inject IBackupService Backups
+@inject IDirectoryCacheInvalidator DirectoryCache
+@inject PortalSettingsStore PortalSettings
+@inject DisplayClock DisplayClock
+@inject TimeProvider Clock
+@inject IConfiguration Configuration
+@inject IWebHostEnvironment Environment
+@inject ICurrentUserAccessor CurrentUser
+@inject IOptions<DirectoryOptions> DirectoryOptions
+@inject IOptions<EntraOptions> EntraOptions
+@inject IOptions<SiemOptions> SiemOptions
+@inject IOptions<BackupOptions> BackupOptions
+@inject IOptions<ExpirationOptions> ExpirationOptions
+@inject IOptions<EmailOptions> EmailOptions
+
+<PageTitle>@T("Administration — Guichet des accès", "Administration — Access Portal")</PageTitle>
+
+<section class="hero">
+    <div>
+        <p class="hero-eyebrow">@T("Système / Administration", "System / Administration")</p>
+        <h1>@T("État d'exploitation et configuration active", "Operational Health & Active Configuration")</h1>
+        <p>
+            @T("Diagnostic en direct des sondes de santé, vue consolidée des paramètres actifs (aucun secret affiché) et actions de maintenance sécurisées. Les paramètres critiques sont gérés côté serveur dans appsettings.Production.json.",
+               "Live health probe diagnostics, consolidated view of active settings (no secrets displayed), and secure maintenance actions. Critical parameters are managed server-side in appsettings.Production.json.")
+        </p>
+        <span class="hero-badge">@T("Environnement :", "Environment:") @Environment.EnvironmentName</span>
+        <span class="hero-badge">@T("Fuseau :", "Timezone:") @DisplayClock.TimeZone.Id</span>
+    </div>
+    <div class="hero-search">
+        <button class="btn ghost" type="button" @onclick="RefreshAsync" disabled="@_busy">
+            @T("Actualiser le diagnostic", "Refresh Diagnostics")
+        </button>
+        <span class="hint">@T("Heure affichée :", "Display time:") @DisplayClock.FormatDateTimeWithUtc(Clock.GetUtcNow(), Lang.IsEnglish)</span>
+    </div>
+</section>
+
+@if (_bannerMessage is not null)
+{
+    <div class="banner @(_bannerError ? "error" : "success")" role="status">
+        <strong>@(_bannerError ? T("Opération impossible", "Operation Failed") : T("Opération effectuée", "Operation Completed"))</strong>
+        <span>@_bannerMessage</span>
+    </div>
+}
+
+<section class="stats" aria-label="@T("Indicateurs système", "System indicators")">
+    <div>
+        <span>@T("État global", "Overall Status")</span>
+        <strong>@(_healthReport?.Status.ToString() ?? "—")</strong>
+    </div>
+    <div>
+        <span>@T("Base de données", "Database")</span>
+        <strong>@DatabaseEngineLabel</strong>
+    </div>
+    <div>
+        <span>@T("Module Entra ID", "Entra ID Module")</span>
+        <strong>@EntraOptions.Value.Mode</strong>
+    </div>
+    <div>
+        <span>@T("Dernière sauvegarde", "Latest Backup")</span>
+        <strong>@(_latestBackup is null ? T("Aucune", "None") : $"{_latestBackup.Bytes / 1024} {T("Kio", "KB")}")</strong>
+    </div>
+</section>
+
+<section class="queue" style="margin-bottom: 1.5rem;" aria-label="Personnalisation de la plateforme">
+    <header class="with-chip">
+        <h2>@Lang.T("Personnalisation de l'organisation", "Organization Branding & Settings")</h2>
+        <span class="read-only-chip">@(CanOperate ? Lang.T("Propriétaire", "Owner") : Lang.T("Lecture seule", "Read-only"))</span>
+    </header>
+
+    @if (CanOperate)
+    {
+        <div class="branding-grid">
+            <div class="request-form">
+                <label for="brand-org">@Lang.T("Nom de l'organisation", "Organization Name")</label>
+                <input id="brand-org" type="text" @bind="_organizationName" maxlength="100" />
+
+                <label for="brand-title">@Lang.T("Titre du portail", "Portal Title")</label>
+                <input id="brand-title" type="text" @bind="_portalTitle" maxlength="80" />
+
+                <label for="brand-tz">@Lang.T("Fuseau horaire d'affichage", "Display Timezone")</label>
+                <select id="brand-tz" @bind="_timeZone">
+                    @foreach (var tz in PortalSettingsStore.SupportedTimeZones)
+                    {
+                        <option value="@tz.Id">@tz.Label</option>
+                    }
+                </select>
+
+                <label>@Lang.T("Couleur d'accentuation", "Brand Accent Color")</label>
+                <div class="accent-swatches" role="radiogroup" aria-label="@Lang.T("Choix de couleur", "Accent color choice")">
+                    @foreach (var preset in PortalSettingsStore.AccentPresets)
+                    {
+                        var selected = string.Equals(_accentColor, preset.Hex, StringComparison.OrdinalIgnoreCase);
+                        <button type="button"
+                                class="accent-swatch @(selected ? "selected" : "")"
+                                style="--swatch: @preset.Hex;"
+                                title="@preset.Label (@preset.Hex)"
+                                aria-pressed="@(selected ? "true" : "false")"
+                                @onclick="() => _accentColor = preset.Hex">
+                            <span class="swatch-dot"></span>
+                            <span>@preset.Label</span>
+                        </button>
+                    }
+                </div>
+            </div>
+
+            <div class="request-form">
+                <label for="brand-support-email">@Lang.T("Courriel du soutien TI (affiché dans Aide)", "IT Support Email (shown in Help)")</label>
+                <input id="brand-support-email" type="text" @bind="_supportEmail" placeholder="soutien-ti@organisation.example" />
+
+                <label for="brand-support-url">@Lang.T("Lien portail de soutien (optionnel)", "External Support URL (optional)")</label>
+                <input id="brand-support-url" type="text" @bind="_supportUrl" placeholder="https://soutien.organisation.example" />
+
+                <label for="brand-banner">@Lang.T("Bannière d'annonce système (optionnelle)", "System Announcement Banner (optional)")</label>
+                <input id="brand-banner" type="text" @bind="_announcementBanner" maxlength="240"
+                       placeholder="@Lang.T("Ex. Maintenance planifiée dimanche de 2 h à 4 h.", "e.g. Scheduled maintenance Sunday 2 AM – 4 AM.")" />
+
+                <label for="brand-logo">@Lang.T("Logo de l'entreprise (PNG, JPG, WEBP, SVG — max 512 Kio)", "Company Logo (PNG, JPG, WEBP, SVG — max 512 KB)")</label>
+                <div class="logo-upload-row">
+                    @if (!string.IsNullOrWhiteSpace(PortalSettings.Current.LogoFileName))
+                    {
+                        <img class="logo-preview" src="/branding/logo?v=@PortalSettings.Current.LogoVersion" alt="Logo" />
+                    }
+                    <InputFile id="brand-logo" class="file-input" OnChange="OnLogoSelectedAsync" accept=".png,.jpg,.jpeg,.webp,.svg" />
+                    @if (!string.IsNullOrWhiteSpace(PortalSettings.Current.LogoFileName))
+                    {
+                        <button class="btn ghost" type="button" @onclick="RemoveLogo" disabled="@_busy">
+                            @Lang.T("Retirer le logo", "Remove logo")
+                        </button>
+                    }
+                </div>
+
+                <div class="actions" style="margin-top: 8px;">
+                    <button class="btn primary" type="button" @onclick="SaveBranding" disabled="@_busy">
+                        @Lang.T("Enregistrer la personnalisation", "Save Branding")
+                    </button>
+                    <button class="btn ghost" type="button" @onclick="ResetBranding" disabled="@_busy">
+                        @Lang.T("Réinitialiser", "Reset Defaults")
+                    </button>
+                </div>
+            </div>
+        </div>
+    }
+    else
+    {
+        <p class="read-only-note">
+            @Lang.T(
+                "Lecture seule : seul un propriétaire peut modifier le nom de l'organisation, le logo, la couleur ou le fuseau horaire.",
+                "Read-only: only an Owner can modify organization name, logo, accent color, or timezone.")
+        </p>
+    }
+</section>
+
+<div class="workspace balanced">
+    <section class="queue" aria-label="@T("Sondes de santé", "Health probes")">
+        <header class="with-chip">
+            <h2>@T("Sondes /health/ready", "Probes /health/ready")</h2>
+            <span class="read-only-chip">@(_healthReport?.Status.ToString() ?? T("Inconnu", "Unknown"))</span>
+        </header>
+
+        @if (_healthReport is null)
+        {
+            <p class="empty">@T("Chargement des sondes…", "Loading health probes…")</p>
+        }
+        else
+        {
+            <div class="table-wrap" role="region" aria-label="@T("Résultats des sondes de santé", "Health probe results")" tabindex="0">
+                <table>
+                    <thead>
+                        <tr>
+                            <th>@T("Sonde", "Probe")</th>
+                            <th>@T("État", "Status")</th>
+                            <th>@T("Durée", "Duration")</th>
+                            <th>@T("Détail", "Detail")</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var entry in _healthReport.Entries)
+                        {
+                            <tr>
+                                <td><code>@entry.Key</code></td>
+                                <td><span class="status-pill @HealthClass(entry.Value.Status)">@entry.Value.Status</span></td>
+                                <td>@Math.Round(entry.Value.Duration.TotalMilliseconds) ms</td>
+                                <td>@(entry.Value.Description ?? entry.Value.Exception?.Message ?? "—")</td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        }
+
+        <header class="with-chip" style="margin-top: 1.5rem;">
+            <h2>@T("Actions de maintenance", "Maintenance Actions")</h2>
+            <span class="read-only-chip">@(CanOperate ? T("Propriétaire", "Owner") : T("Lecture seule", "Read-only"))</span>
+        </header>
+
+        @if (CanOperate)
+        {
+            <div class="request-form">
+                <p class="read-only-note">
+                    @T("Dernière copie vérifiée :", "Latest verified copy:")
+                    @(_latestBackup is null
+                        ? T("aucune sauvegarde disponible.", "no backup available.")
+                        : $"{Path.GetFileName(_latestBackup.Path)} ({_latestBackup.Bytes / 1024} {T("Kio", "KB")}) — {DisplayClock.FormatDateTimeWithUtc(new DateTimeOffset(_latestBackup.LastWriteAtUtc, TimeSpan.Zero), Lang.IsEnglish)}")
+                </p>
+                <div class="actions">
+                    <button class="btn primary" type="button" @onclick="RunBackupAsync" disabled="@_busy">
+                        @T("Créer une sauvegarde vérifiée", "Create Verified Backup")
+                    </button>
+                    <button class="btn ghost" type="button" @onclick="ClearDirectoryCache" disabled="@_busy">
+                        @T("Vider le cache annuaire AD", "Clear AD Directory Cache")
+                    </button>
+                </div>
+            </div>
+        }
+        else
+        {
+            <p class="read-only-note">
+                @T("Lecture seule : seul un propriétaire peut déclencher une sauvegarde manuelle ou vider le cache AD.",
+                   "Read-only: only an Owner can trigger a manual backup or clear the AD cache.")
+            </p>
+        }
+    </section>
+
+    <section class="queue" aria-label="@T("Configuration active sans secrets", "Active configuration without secrets")">
+        <header class="with-chip">
+            <h2>@T("Configuration active (sans secrets)", "Active Configuration (No Secrets)")</h2>
+            <span class="read-only-chip">@T("Lecture seule", "Read-only")</span>
+        </header>
+
+        <div class="table-wrap" role="region" aria-label="@T("Tableau de configuration active", "Active configuration table")" tabindex="0">
+            <table>
+                <thead>
+                    <tr>
+                        <th>@T("Paramètre", "Setting")</th>
+                        <th>@T("Valeur active", "Active Value")</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <tr><td class="kv-key">@T("Organisation", "Organization")</td><td>@PortalSettings.Current.OrganizationName</td></tr>
+                    <tr><td class="kv-key">@T("Fuseau horaire", "Timezone") (<code>Guichet:TimeZone</code>)</td><td><code>@DisplayClock.TimeZone.Id</code></td></tr>
+                    <tr><td class="kv-key">@T("Authentification", "Authentication")</td><td>@(Configuration["Guichet:Authentication:Mode"] ?? "Windows")</td></tr>
+                    <tr><td class="kv-key">@T("Persistance", "Persistence")</td><td>@PersistenceDetailLabel</td></tr>
+                    <tr><td class="kv-key">@T("Annuaire AD", "AD Directory")</td><td>@DirectoryOptions.Value.Mode · @(string.IsNullOrWhiteSpace(DirectoryOptions.Value.Server) ? T("local/démo", "local/demo") : $"{DirectoryOptions.Value.Server}:{DirectoryOptions.Value.Port}") · @T("écriture", "writes") @(DirectoryOptions.Value.WritesEnabled ? T("active", "enabled") : T("désactivée", "disabled"))</td></tr>
+                    <tr><td class="kv-key">@T("Préfixe groupes AD", "AD Group Prefix")</td><td><code>@DirectoryOptions.Value.ManagedGroupPrefix</code></td></tr>
+                    <tr><td class="kv-key">Entra ID (Phase 2)</td><td>@EntraOptions.Value.Mode · @T("écriture", "writes") @(EntraOptions.Value.WritesEnabled ? T("active", "enabled") : T("désactivée", "disabled")) · PIM max @EntraOptions.Value.MaxActivationHours h · @EntraOptions.Value.BreakGlassAccounts.Count @T("compte(s) de secours", "break-glass account(s)")</td></tr>
+                    <tr><td class="kv-key">SIEM</td><td>@(SiemOptions.Value.Enabled ? T("Activé", "Enabled") : T("Désactivé", "Disabled")) · @T("rétention", "retention") @SiemOptions.Value.RetainedDays @T("j", "d") · webhook @(string.IsNullOrWhiteSpace(SiemOptions.Value.WebhookUrl) ? T("non configuré", "not configured") : T("configuré", "configured"))</td></tr>
+                    <tr><td class="kv-key">@T("Expirations automatiques", "Automatic Expirations")</td><td>@(ExpirationOptions.Value.Enabled ? T("Activées", "Enabled") : T("Désactivées", "Disabled")) · @T("préavis J-", "notice D-")@ExpirationOptions.Value.NoticeDays</td></tr>
+                    <tr><td class="kv-key">@T("Sauvegardes automatiques", "Automatic Backups")</td><td>@(BackupOptions.Value.Enabled ? T("Activées", "Enabled") : T("Désactivées", "Disabled")) · @T("toutes les", "every") @BackupOptions.Value.IntervalHours h · @T("rétention", "retention") @BackupOptions.Value.RetentionDays @T("j", "d")</td></tr>
+                    <tr><td class="kv-key">@T("Courriels SMTP", "SMTP Email")</td><td>@(EmailOptions.Value.Enabled ? $"{T("Activé", "Enabled")} ({EmailOptions.Value.Host}:{EmailOptions.Value.Port})" : T("Désactivé", "Disabled"))</td></tr>
+                    <tr><td class="kv-key">@T("Clés DataProtection", "DataProtection Keys")</td><td><code>@(Configuration["Guichet:DataProtection:KeysPath"] ?? "App_Data/keys")</code></td></tr>
+                    <tr><td class="kv-key">@T("Journaux applicatifs", "Application Logs")</td><td><code>@(Configuration["Guichet:Logging:FilePath"] ?? "App_Data/logs")</code></td></tr>
+                </tbody>
+            </table>
+        </div>
+    </section>
+</div>
+
+<section class="queue" style="margin-top: 1.5rem;" aria-label="@T("Derniers événements SIEM", "Recent SIEM events")">
+    <header class="with-chip">
+        <h2>@T("Derniers événements SIEM (journal JSONL du jour)", "Recent SIEM Events (Today's JSONL Log)")</h2>
+        <span class="read-only-chip">@_siemEvents.Count @T("événement(s)", "event(s)")</span>
+    </header>
+
+    @if (_siemEvents.Count == 0)
+    {
+        <p class="empty">@T("Aucun événement SIEM enregistré aujourd'hui dans App_Data/siem.", "No SIEM events recorded today in App_Data/siem.")</p>
+    }
+    else
+    {
+        <div class="table-wrap" role="region" aria-label="@T("Événements SIEM récents", "Recent SIEM events")" tabindex="0">
+            <table>
+                <thead>
+                    <tr>
+                        <th>@T("Heure (locale / UTC)", "Time (local / UTC)")</th>
+                        <th>@T("Sévérité", "Severity")</th>
+                        <th>@T("Catégorie", "Category")</th>
+                        <th>@T("Action & ressource", "Action & Resource")</th>
+                        <th>@T("Acteur → Cible", "Actor → Target")</th>
+                        <th>@T("Ticket / Résultat", "Ticket / Outcome")</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var ev in _siemEvents)
+                    {
+                        <tr>
+                            <td>@DisplayClock.FormatDateTimeWithUtc(ev.TimestampUtc, Lang.IsEnglish)</td>
+                            <td><span class="status-pill @SeverityClass(ev.Severity)">@ev.Severity</span></td>
+                            <td><code>@ev.Category</code></td>
+                            <td>
+                                <strong>@ev.Action</strong>
+                                <small>@ev.Resource</small>
+                            </td>
+                            <td>
+                                @ev.Actor
+                                <small>→ @ev.Target</small>
+                            </td>
+                            <td>
+                                <code>@(ev.TicketNumber ?? "—")</code>
+                                <small>@ev.Outcome</small>
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    }
+</section>
+
+@code {
+    private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
+    private CurrentUserContext? _user;
+    private HealthReport? _healthReport;
+    private BackupFile? _latestBackup;
+    private IReadOnlyList<SiemEvent> _siemEvents = [];
+    private bool _busy;
+    private bool _bannerError;
+    private string? _bannerMessage;
+
+    private string _portalTitle = "";
+    private string _organizationName = "";
+    private string _timeZone = "";
+    private string _accentColor = "#1e8a5a";
+    private string _supportEmail = "";
+    private string? _supportUrl;
+    private string? _announcementBanner;
+
+    private bool CanOperate => _user?.HasRole(AppRoles.Owner) == true;
+
+    private DatabaseProvider ActiveDatabaseProvider =>
+        DatabaseProviderResolver.Resolve(
+            Configuration["Guichet:Storage:Provider"],
+            Configuration.GetConnectionString("Guichet"));
+
+    private string DatabaseEngineLabel => ActiveDatabaseProvider switch
+    {
+        DatabaseProvider.PostgreSql => "PostgreSQL",
+        DatabaseProvider.SqlServer => "SQL Server",
+        _ => "SQLite WAL"
+    };
+
+    private string PersistenceDetailLabel => ActiveDatabaseProvider switch
+    {
+        DatabaseProvider.PostgreSql => "PostgreSQL (ConnectionStrings:Guichet)",
+        DatabaseProvider.SqlServer => "SQL Server (ConnectionStrings:Guichet)",
+        _ => $"SQLite ({Configuration["Guichet:Storage:DatabasePath"] ?? "App_Data/guichet.db"})"
+    };
+
+    protected override async Task OnInitializedAsync()
+    {
+        _user = await CurrentUser.GetAsync();
+        LoadBrandingForm();
+        await RefreshAsync();
+    }
+
+    private void LoadBrandingForm()
+    {
+        var current = PortalSettings.Current;
+        _portalTitle = current.PortalTitle;
+        _organizationName = current.OrganizationName;
+        _timeZone = current.TimeZone;
+        _accentColor = current.AccentColor;
+        _supportEmail = current.SupportEmail;
+        _supportUrl = current.SupportUrl;
+        _announcementBanner = current.AnnouncementBanner;
+    }
+
+    private void SaveBranding()
+    {
+        if (!CanOperate)
+        {
+            return;
+        }
+
+        PortalSettings.Update(
+            _portalTitle,
+            _organizationName,
+            _timeZone,
+            _accentColor,
+            _supportEmail,
+            _supportUrl,
+            _announcementBanner);
+        LoadBrandingForm();
+        _bannerError = false;
+        _bannerMessage = Lang.T(
+            "Personnalisation enregistrée et appliquée immédiatement.",
+            "Branding settings saved and applied immediately.");
+    }
+
+    private void ResetBranding()
+    {
+        if (!CanOperate)
+        {
+            return;
+        }
+
+        PortalSettings.ResetToDefaults();
+        LoadBrandingForm();
+        _bannerError = false;
+        _bannerMessage = Lang.T(
+            "Personnalisation réinitialisée aux valeurs par défaut.",
+            "Branding settings reset to defaults.");
+    }
+
+    private async Task OnLogoSelectedAsync(InputFileChangeEventArgs e)
+    {
+        if (!CanOperate || e.File is null)
+        {
+            return;
+        }
+
+        _busy = true;
+        try
+        {
+            await using var stream = e.File.OpenReadStream(PortalSettingsStore.MaxLogoBytes + 1024);
+            var result = await PortalSettings.SaveLogoAsync(stream, e.File.Name);
+            _bannerError = !result.Succeeded;
+            _bannerMessage = result.Message;
+        }
+        catch (Exception ex)
+        {
+            _bannerError = true;
+            _bannerMessage = $"Échec du téléversement du logo : {ex.Message}";
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private void RemoveLogo()
+    {
+        if (!CanOperate)
+        {
+            return;
+        }
+
+        PortalSettings.RemoveLogo();
+        _bannerError = false;
+        _bannerMessage = Lang.T("Le logo personnalisé a été retiré.", "Custom logo removed.");
+    }
+
+    private async Task RefreshAsync()
+    {
+        _busy = true;
+        try
+        {
+            _healthReport = await HealthChecks.CheckHealthAsync(reg => reg.Tags.Contains("ready"));
+            _latestBackup = Backups.GetLatest();
+            _siemEvents = ReadRecentSiemEvents();
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private async Task RunBackupAsync()
+    {
+        if (!CanOperate)
+        {
+            return;
+        }
+
+        _busy = true;
+        try
+        {
+            var result = await Backups.CreateAsync();
+            _bannerError = !result.Succeeded;
+            _bannerMessage = result.Succeeded
+                ? $"{result.Message} ({result.Bytes / 1024} Kio)."
+                : result.Message;
+            await RefreshAsync();
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private void ClearDirectoryCache()
+    {
+        if (!CanOperate)
+        {
+            return;
+        }
+
+        DirectoryCache.Invalidate();
+        _bannerError = false;
+        _bannerMessage = T("Le cache annuaire Active Directory a été vidé.", "Active Directory cache cleared.");
+    }
+
+    private IReadOnlyList<SiemEvent> ReadRecentSiemEvents()
+    {
+        try
+        {
+            var dir = SiemOptions.Value.FilePath;
+            if (string.IsNullOrWhiteSpace(dir))
+            {
+                return [];
+            }
+
+            var today = DateOnly.FromDateTime(Clock.GetUtcNow().UtcDateTime);
+            var file = Path.Combine(Path.GetFullPath(dir), $"siem-{today:yyyyMMdd}.jsonl");
+            if (!File.Exists(file))
+            {
+                return [];
+            }
+
+            var parsed = new List<SiemEvent>();
+            foreach (var line in File.ReadLines(file).TakeLast(15).Reverse())
+            {
+                try
+                {
+                    var item = JsonSerializer.Deserialize<SiemEvent>(line, JsonOptions);
+                    if (item is not null)
+                    {
+                        parsed.Add(item);
+                    }
+                }
+                catch
+                {
+                }
+            }
+
+            return parsed;
+        }
+        catch
+        {
+            return [];
+        }
+    }
+
+    private static string HealthClass(HealthStatus status) => status switch
+    {
+        HealthStatus.Healthy => "ok",
+        HealthStatus.Degraded => "warn",
+        _ => "bad"
+    };
+
+    private static string SeverityClass(string severity) => severity.ToLowerInvariant() switch
+    {
+        "critical" => "bad",
+        "high" => "warn",
+        _ => "ok"
+    };
+}

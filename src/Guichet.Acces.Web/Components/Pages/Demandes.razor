@@ -1,0 +1,300 @@
+@page "/demandes"
+@attribute [Authorize(Policy = "GuichetUser")]
+@inherits LocalizedPageBase
+@using Guichet.Acces.Application.Notifications
+@inject AccessRequestService Requests
+@inject IDirectoryGroupReader Directory
+@inject ICurrentUserAccessor CurrentUser
+@inject TimeProvider Clock
+@inject DisplayClock DisplayClock
+@inject IConfiguration Configuration
+
+<PageTitle>@T("Demandes — Guichet des accès", "Requests — Access Portal")</PageTitle>
+
+<section class="hero">
+    <div>
+        <p class="hero-eyebrow">@T("Traitement / Demandes", "Operations / Requests")</p>
+        <h1>@T("Mes demandes d'accès", "My Access Requests")</h1>
+        <p>@HeroText</p>
+        <span class="hero-badge">@T($"Délai cible : {TargetHours} heures", $"Target SLA: {TargetHours} hours")</span>
+    </div>
+    <div class="hero-search">
+        <p class="hero-inline-note">
+            @T("Une demande est examinée par le propriétaire du groupe ou un approbateur de son périmètre. Aucune adhésion n'est écrite avant la décision.",
+               "Requests are reviewed by the group owner or a scoped approver. No membership is written before approval.")
+        </p>
+    </div>
+</section>
+
+<section class="stats" aria-label="@T("Résumé de mes demandes", "Summary of my requests")">
+    <div>
+        <span>@T("En attente", "Pending")</span>
+        <strong>@_requests.Count(request => request.IsPending)</strong>
+    </div>
+    <div>
+        <span>@T("Approuvées", "Approved")</span>
+        <strong>@_requests.Count(request => request.Status == RequestStatus.Approved)</strong>
+    </div>
+    <div>
+        <span>@T("Refusées", "Rejected")</span>
+        <strong>@_requests.Count(request => request.Status == RequestStatus.Refused)</strong>
+    </div>
+    <div>
+        <span>@T("Délai cible", "Target SLA")</span>
+        <strong>@TargetHours h</strong>
+        <em class="badge neutral">@T("par demande", "per request")</em>
+    </div>
+</section>
+
+<div class="workspace">
+    <section class="queue" aria-label="@T("Nouvelle demande", "New request")">
+        <header class="with-chip">
+            <h2>@T("Nouvelle demande", "New Request")</h2>
+            <span class="read-only-chip">@T("Groupe AD", "AD Group")</span>
+        </header>
+
+        @if (!CanSubmit)
+        {
+            <p class="empty">
+                @T("Votre rôle ne permet pas de soumettre une demande. Contactez un administrateur si vous pensez qu'il s'agit d'une erreur.",
+                   "Your role does not allow submitting access requests. Contact an administrator if you believe this is an error.")
+            </p>
+        }
+        else
+        {
+            <div class="request-form">
+                <label for="group">@T("Groupe demandé", "Requested Group")</label>
+                <select id="group" @bind="_groupName">
+                    <option value="">@T("Choisir un groupe…", "Choose a group…")</option>
+                    @foreach (var group in _groups)
+                    {
+                        <option value="@group.Name">@group.Name · @UnitLabel(group.OrganizationalUnit)</option>
+                    }
+                </select>
+
+                <label for="duration">@T("Durée demandée", "Requested Duration")</label>
+                <select id="duration" @bind="_duration">
+                    <option value="30 jours">@T("30 jours", "30 days")</option>
+                    <option value="90 jours">@T("90 jours", "90 days")</option>
+                    <option value="Permanent">@T("Permanent", "Permanent")</option>
+                </select>
+
+                <label for="risk">@T("Niveau de risque", "Risk Level")</label>
+                <select id="risk" @bind="_risk">
+                    <option value="@RequestRisk.Low">@T("Faible", "Low")</option>
+                    <option value="@RequestRisk.Medium">@T("Modéré", "Medium")</option>
+                    <option value="@RequestRisk.High">@T("Élevé", "High")</option>
+                </select>
+
+                <label for="justification">@T("Justification", "Justification") <span>@T("15 caractères minimum", "15 characters minimum")</span></label>
+                <textarea id="justification"
+                          @bind="_justification"
+                          @bind:event="oninput"
+                          maxlength="1200"
+                          placeholder="@T("Décrivez le besoin métier, la période et les tâches à réaliser.", "Describe the business need, duration, and tasks to perform.")"></textarea>
+
+                @if (_error is not null)
+                {
+                    <p class="form-error" role="alert">@_error</p>
+                }
+
+                @if (_success is not null)
+                {
+                    <p class="form-success" role="status">@_success</p>
+                }
+
+                <div class="actions">
+                    <button class="btn primary" type="button" @onclick="SubmitAsync" disabled="@_submitting">
+                        @T("Soumettre la demande", "Submit Request")
+                    </button>
+                    <button class="link" type="button" @onclick="ClearForm">@T("Effacer", "Clear")</button>
+                </div>
+
+                <p class="fine">
+                    <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
+                        <circle cx="10" cy="10" r="7.5" />
+                        <path d="M10 9v4.5M10 6.5v.6" />
+                    </svg>
+                    @T("L'approbateur reçoit une notification. Vous serez notifié de la décision, avec le motif consigné.",
+                       "The approver receives a notification. You will be notified of the decision along with the recorded rationale.")
+                </p>
+            </div>
+        }
+    </section>
+
+    <section class="detail" aria-label="@T("Historique de mes demandes", "My request history")">
+        <p class="eyebrow">@T("Suivi", "Tracking")</p>
+        <h2>@T("Historique", "History")</h2>
+        <p class="detail-sub">@T("Les décisions sont conservées et consultables après redémarrage.", "Decisions are persisted and remain available across restarts.")</p>
+
+        @if (_loading)
+        {
+            <p class="empty">@T("Chargement de vos demandes…", "Loading your requests…")</p>
+        }
+        else if (_requests.Count == 0)
+        {
+            <p class="empty">@T("Vous n'avez encore soumis aucune demande.", "You have not submitted any requests yet.")</p>
+        }
+        else
+        {
+            <div class="my-requests">
+                @foreach (var request in _requests)
+                {
+                    <article class="my-request">
+                        <div class="my-request-top">
+                            <span class="folio">@request.Id</span>
+                            <span class="status @StatusClass(request.Status)">@StatusLabel(request.Status)</span>
+                        </div>
+                        <h3>@request.Scope</h3>
+                        <p>@request.Justification</p>
+                        <div class="my-request-meta">
+                            <span>@request.Duration</span>
+                            <span>@T("Soumise le", "Submitted on") @FormatDate(request.SubmittedAt)</span>
+                            @if (request.IsPending)
+                            {
+                                <span class="@(request.IsOverdue(Clock.GetUtcNow()) ? "overdue" : "")">
+                                    @T("Échéance", "Due") @FormatDate(request.DueAt)
+                                </span>
+                            }
+                        </div>
+                        @if (request.DecisionReason is not null)
+                        {
+                            <p class="my-request-decision">@request.DecisionReason</p>
+                        }
+                        @if (request.Kind == RequestKind.Group && request.Status == RequestStatus.Approved)
+                        {
+                            <p class="fine">
+                                @T("Adhésion :", "Membership:") <strong>@ProvisioningLabel(request)</strong>
+                                @if (!string.IsNullOrWhiteSpace(request.ProvisioningError))
+                                {
+                                    <span> · @request.ProvisioningError</span>
+                                }
+                            </p>
+                        }
+                    </article>
+                }
+            </div>
+        }
+    </section>
+</div>
+
+@code {
+    private IReadOnlyList<DirectoryGroupSummary> _groups = [];
+    private IReadOnlyList<AccessRequest> _requests = [];
+    private CurrentUserContext? _user;
+    private string _groupName = "";
+    private string _duration = "30 jours";
+    private string _justification = "";
+    private RequestRisk _risk = RequestRisk.Low;
+    private string? _error;
+    private string? _success;
+    private bool _submitting;
+    private bool _loading = true;
+
+    private int TargetHours => Configuration.GetValue("Guichet:Approvals:TargetHours", 48);
+
+    private bool CanSubmit => _user?.HasRole(AppRoles.Requester) == true;
+
+    private string HeroText => _requests.Count switch
+    {
+        0 => T("Soumettez une demande d'adhésion à un groupe géré.", "Submit a membership request for a managed group."),
+        1 => T("Une demande est suivie dans votre historique.", "One request is tracked in your history."),
+        _ => T($"{_requests.Count} demandes sont suivies dans votre historique.", $"{_requests.Count} requests are tracked in your history.")
+    };
+
+    protected override async Task OnInitializedAsync()
+    {
+        _user = await CurrentUser.GetAsync();
+        var snapshot = await Directory.ReadGroupsAsync();
+        _groups = snapshot.Groups.OrderBy(group => group.Name, StringComparer.OrdinalIgnoreCase).ToArray();
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        _requests = await Requests.GetMineAsync();
+        _loading = false;
+    }
+
+    private async Task SubmitAsync()
+    {
+        if (_submitting)
+        {
+            return;
+        }
+
+        _submitting = true;
+        _error = null;
+        _success = null;
+
+        try
+        {
+            var result = await Requests.SubmitGroupAccessAsync(
+                _groupName,
+                _justification,
+                _duration,
+                _risk);
+
+            if (!result.Succeeded || result.Request is null)
+            {
+                _error = result.Error;
+                return;
+            }
+
+            _success = T(
+                $"Demande {result.Request.Id} soumise. Échéance cible : {FormatDate(result.Request.DueAt)}.",
+                $"Request {result.Request.Id} submitted. Target due date: {FormatDate(result.Request.DueAt)}.");
+            _groupName = "";
+            _justification = "";
+            _risk = RequestRisk.Low;
+            await LoadAsync();
+        }
+        finally
+        {
+            _submitting = false;
+        }
+    }
+
+    private void ClearForm()
+    {
+        _groupName = "";
+        _duration = "30 jours";
+        _justification = "";
+        _risk = RequestRisk.Low;
+        _error = null;
+        _success = null;
+    }
+
+    private static string UnitLabel(string organizationalUnit)
+    {
+        var first = organizationalUnit.Split(',')[0];
+        return first.StartsWith("OU=", StringComparison.OrdinalIgnoreCase) ? first[3..] : first;
+    }
+
+    private string StatusLabel(RequestStatus status) => status switch
+    {
+        RequestStatus.Pending => T("En attente", "Pending"),
+        RequestStatus.Approved => T("Approuvée", "Approved"),
+        RequestStatus.Refused => T("Refusée", "Rejected"),
+        _ => status.ToString()
+    };
+
+    private string ProvisioningLabel(AccessRequest request) => request.ProvisioningState switch
+    {
+        ProvisioningState.Applied => T("appliquée dans l'annuaire", "applied in directory"),
+        ProvisioningState.Pending => T("en attente d'application", "pending application"),
+        ProvisioningState.Failed => T("échec, nouvelle tentative planifiée", "failed, retry scheduled"),
+        ProvisioningState.Drift => T("dérive détectée", "drift detected"),
+        _ => T("non requise", "not required")
+    };
+
+    private static string StatusClass(RequestStatus status) => status switch
+    {
+        RequestStatus.Approved => "approved",
+        RequestStatus.Refused => "refused",
+        _ => "pending"
+    };
+
+    private string FormatDate(DateTimeOffset value) =>
+        DisplayClock.FormatDateTime(value, Lang.IsEnglish);
+}
