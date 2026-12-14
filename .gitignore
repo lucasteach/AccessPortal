@@ -1,0 +1,29 @@
+# .NET build outputs
+bin/
+obj/
+artifacts/
+TestResults/
+*.user
+*.suo
+.vs/
+
+# IDE and local tooling
+.idea/
+.vscode/
+.local/
+.nuget-cache/
+*.log
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Runtime data and local environment
+*.db
+*.db-*
+App_Data/
+.env
+
+# Core dumps
+core
+core.*

@@ -1,0 +1,11 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Guichet.Acces.Application/Guichet.Acces.Application.csproj" />
+    <Project Path="src/Guichet.Acces.Domain/Guichet.Acces.Domain.csproj" />
+    <Project Path="src/Guichet.Acces.Infrastructure/Guichet.Acces.Infrastructure.csproj" />
+    <Project Path="src/Guichet.Acces.Web/Guichet.Acces.Web.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Guichet.Acces.Tests/Guichet.Acces.Tests.csproj" />
+  </Folder>
+</Solution>

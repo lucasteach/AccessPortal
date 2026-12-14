@@ -1,0 +1,473 @@
+@page "/groupes"
+@attribute [Authorize(Policy = "GuichetGovernance")]
+@inherits LocalizedPageBase
+@using Guichet.Acces.Application.Security
+@inject DirectoryGroupService Directory
+@inject MembershipService Memberships
+@inject ICurrentUserAccessor CurrentUser
+@inject DisplayClock DisplayClock
+@inject IConfiguration Configuration
+
+<PageTitle>@T("Groupes — Guichet des accès", "Groups — Access Portal")</PageTitle>
+
+<section class="hero">
+    <div>
+        <p class="hero-eyebrow">@T("Gouvernance / Groupes", "Governance / Groups")</p>
+        <h1>@T("Groupes gérés", "Managed Groups")</h1>
+        <p>@HeroText</p>
+        <span class="hero-badge">@HeroBadge</span>
+    </div>
+    <div class="hero-search">
+        <label class="search">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+                <circle cx="11" cy="11" r="6.5" />
+                <path d="M16 16l4 4" />
+            </svg>
+            <input type="search"
+                   @bind="_query"
+                   @bind:event="oninput"
+                   placeholder="@T("Rechercher un groupe, un propriétaire…", "Search a group, OU, or owner…")"
+                   aria-label="@T("Rechercher un groupe, une unité ou un propriétaire", "Search a group, organizational unit, or owner")" />
+            <button type="button" aria-label="@T("Rechercher", "Search")">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true">
+                    <circle cx="11" cy="11" r="6.5" />
+                    <path d="M16 16l4 4" />
+                </svg>
+            </button>
+        </label>
+        <span class="hint">@T("Recherche instantanée sur le nom, l'unité ou le propriétaire", "Instant search by name, OU, or owner")</span>
+    </div>
+</section>
+
+<section class="stats" aria-label="@T("Résumé du répertoire", "Directory summary")">
+    <div>
+        <span>@T("Groupes visibles", "Visible Groups")</span>
+        <strong>@_groups.Count</strong>
+    </div>
+    <div>
+        <span>@T("Membres cumulés", "Total Memberships")</span>
+        <strong>@MemberTotal</strong>
+    </div>
+    <div>
+        <span>@T("Propriétaires", "Owners")</span>
+        <strong>@OwnerTotal</strong>
+    </div>
+    <div>
+        <span>@T("Source", "Source")</span>
+        <strong class="stat-text">@DirectoryModeLabel</strong>
+        <em class="badge neutral">@SyncLabel</em>
+    </div>
+</section>
+
+@if (_error is not null)
+{
+    <div class="banner error" role="alert">
+        <strong>@T("Lecture impossible", "Unable to Read")</strong>
+        <span>@_error</span>
+        <button type="button" class="link" @onclick="ReloadAsync">@T("Réessayer", "Retry")</button>
+    </div>
+}
+
+<div class="workspace">
+    <section class="queue" aria-label="@T("Groupes du répertoire", "Directory groups")">
+        <header class="with-chip">
+            <h2>@T("Répertoire", "Directory")</h2>
+            <span class="read-only-chip">@(WritesEnabled ? T("Écriture déléguée", "Delegated Writes") : T("Lecture seule", "Read-only"))</span>
+        </header>
+        <div class="list">
+            @if (_loading)
+            {
+                <p class="empty">@T("Chargement des groupes…", "Loading groups…")</p>
+            }
+            else if (!VisibleGroups.Any())
+            {
+                <p class="empty">@T("Aucun groupe ne correspond à cette recherche.", "No groups match this search.")</p>
+            }
+            else
+            {
+                @foreach (var group in VisibleGroups)
+                {
+                    <button class="request @(group.Name == _selected?.Group.Name ? "active" : "")"
+                            type="button"
+                            @onclick="() => SelectAsync(group.Name)"
+                            aria-pressed="@Aria(group.Name == _selected?.Group.Name)">
+                        <span class="req-top">
+                            <span class="folio">@group.Name</span>
+                            <span class="when">@group.MemberCount @T("membres", "members")</span>
+                        </span>
+                        <span class="req-title">@group.Description</span>
+                        <span class="req-meta">@group.OwnerName · @UnitLabel(group.OrganizationalUnit)</span>
+                        <span class="req-bottom">
+                            <span class="chip">@UnitLabel(group.OrganizationalUnit)</span>
+                            <span class="chip">@group.MemberCount @T("membres", "members")</span>
+                        </span>
+                    </button>
+                }
+            }
+        </div>
+    </section>
+
+    <section class="detail" aria-label="@T("Groupe sélectionné", "Selected group")">
+        @if (_detailLoading)
+        {
+            <p class="empty">@T("Chargement du groupe…", "Loading group…")</p>
+        }
+        else if (_selected is { } details)
+        {
+            <span class="stamp @(CanWriteSelected ? "approved" : "read-only")">@(CanWriteSelected ? T("Écriture déléguée", "Delegated Writes") : T("Lecture seule", "Read-only"))</span>
+
+            <p class="eyebrow">@T("Groupe AD", "AD Group") · @UnitLabel(details.Group.OrganizationalUnit)</p>
+            <h2>@details.Group.Name</h2>
+            <p class="detail-sub">@details.Group.Description</p>
+
+            <div class="requester">
+                <span class="avatar" aria-hidden="true">@Initials(details.Group.OwnerName)</span>
+                <span class="person-text">
+                    <strong>@(details.Group.OwnerName ?? T("Propriétaire non renseigné", "Owner not specified"))</strong>
+                    <small>@T("Propriétaire du groupe", "Group owner") · @(details.Group.OwnerAccountName ?? "—")</small>
+                </span>
+                <span class="source-tag">managedBy</span>
+            </div>
+
+            <div class="meta-grid">
+                <div>
+                    <span>@T("Unité d'organisation", "Organizational Unit")</span>
+                    <strong>@UnitLabel(details.Group.OrganizationalUnit)</strong>
+                </div>
+                <div>
+                    <span>@T("Membres", "Members")</span>
+                    <strong>@details.Group.MemberCount</strong>
+                </div>
+                <div>
+                    <span>@T("Dernière modification", "Last Modified")</span>
+                    <strong>@FormatDate(details.Group.ChangedAt)</strong>
+                </div>
+                <div class="span-2">
+                    <span>@T("Nom distingué", "Distinguished Name")</span>
+                    <strong class="mono wrap">@details.Group.DistinguishedName</strong>
+                </div>
+            </div>
+
+            <section class="members" aria-label="@T("Membres du groupe", "Group members")">
+                <div class="section-heading">
+                    <h3>@T("Membres", "Members")</h3>
+                    <span>@details.Members.Count @T("affichés", "shown")</span>
+                </div>
+
+                @if (details.Members.Count == 0)
+                {
+                    <p class="empty">@T("Ce groupe ne contient aucun membre lisible.", "This group has no readable members.")</p>
+                }
+                else
+                {
+                    <div class="member-list">
+                        @foreach (var member in details.Members)
+                        {
+                            <div class="member-row">
+                                <span class="avatar small" aria-hidden="true">@Initials(member.DisplayName)</span>
+                                <span class="member-id">
+                                    <strong>@member.DisplayName</strong>
+                                    <small>@(member.Email ?? T("Courriel non renseigné", "Email not specified"))</small>
+                                </span>
+                                <span class="member-account mono">@member.AccountName</span>
+                                <span class="member-actions">
+                                    <span class="status @(member.Enabled ? "approved" : "refused")">@(member.Enabled ? T("Actif", "Active") : T("Désactivé", "Disabled"))</span>
+                                    @if (CanWriteSelected)
+                                    {
+                                        <button class="link" type="button"
+                                                @onclick="() => PrepareRemoval(member.AccountName)">
+                                            @T("Retirer", "Remove")
+                                        </button>
+                                    }
+                                </span>
+                            </div>
+                        }
+                    </div>
+                }
+            </section>
+
+            @if (CanWriteSelected)
+            {
+                <section class="decision membership" aria-label="@T("Gérer les adhésions", "Manage memberships")">
+                    <label for="member">@T("Compte à ajouter ou retirer", "Account to Add or Remove") <span>@T("sAMAccountName, courriel ou DN", "sAMAccountName, email, or DN")</span></label>
+                    <input id="member"
+                           class="text-input"
+                           @bind="_memberIdentity"
+                           @bind:event="oninput"
+                           maxlength="256"
+                           placeholder="pascale.leclerc" />
+
+                    <label for="membership-reason">@T("Motif de la modification", "Change Rationale") <span>@T("Requis et consigné au registre", "Required and audited")</span></label>
+                    <textarea id="membership-reason"
+                              @bind="_membershipReason"
+                              @bind:event="oninput"
+                              maxlength="600"
+                              placeholder="@T("Précisez la raison de l'ajout ou du retrait. Elle sera consignée au registre d'audit.", "Specify the reason for adding or removing this member. It will be recorded in the audit log.")"></textarea>
+
+                    @if (_membershipMessage is not null)
+                    {
+                        <p class="@(_membershipFailed ? "form-error" : "membership-ok")" role="status">@_membershipMessage</p>
+                    }
+
+                    <div class="actions">
+                        <button class="btn primary" type="button" @onclick="AddMemberAsync" disabled="@_membershipBusy">@T("Ajouter", "Add")</button>
+                        <button class="btn danger" type="button" @onclick="RemoveMemberAsync" disabled="@_membershipBusy">@T("Retirer", "Remove")</button>
+                        <button class="link" type="button" @onclick="ClearMembership">@T("Effacer", "Clear")</button>
+                    </div>
+
+                    <p class="fine">
+                        <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
+                            <circle cx="10" cy="10" r="7.5" />
+                            <path d="M10 9v4.5M10 6.5v.6" />
+                        </svg>
+                        @T("Le droit Write Members est vérifié dans AD. Chaque tentative, réussie ou refusée, est consignée dans le registre inaltérable avec votre identité et le motif.",
+                           "Write Members permission is enforced in AD. Every attempt, whether successful or denied, is recorded in the immutable audit log with your identity and rationale.")
+                    </p>
+                </section>
+            }
+            else
+            {
+                <p class="read-only-note">
+                    @T("Consultation seule : vous devez être propriétaire de ce groupe et disposer du rôle Propriétaire pour modifier ses adhésions.",
+                       "Read-only: you must be the owner of this group and hold the Owner role to modify its memberships.")
+                </p>
+            }
+        }
+        else
+        {
+            <p class="empty">@T("Sélectionnez un groupe dans le répertoire.", "Select a group from the directory.")</p>
+        }
+    </section>
+</div>
+
+@code {
+    private IReadOnlyList<DirectoryGroupSummary> _groups = [];
+    private DirectoryGroupDetails? _selected;
+    private DirectorySnapshot? _snapshot;
+    private CurrentUserContext? _user;
+    private string _query = "";
+    private string? _error;
+    private bool _loading = true;
+    private bool _detailLoading;
+    private string _memberIdentity = "";
+    private string _membershipReason = "";
+    private string? _membershipMessage;
+    private bool _membershipFailed;
+    private bool _membershipBusy;
+
+    private IEnumerable<DirectoryGroupSummary> VisibleGroups =>
+        _groups.Where(MatchesQuery);
+
+    private bool WritesEnabled =>
+        Configuration.GetValue<bool>("Guichet:Directory:WritesEnabled");
+
+    private bool CanWriteSelected =>
+        WritesEnabled && _user is not null && _selected is not null && _user.CanManageMembers(_selected.Group);
+
+    private string HeroBadge => WritesEnabled
+        ? T("Connecteur AD · écriture déléguée", "AD Connector · delegated writes")
+        : T("Lecture seule · connecteur AD", "Read-only · AD connector");
+
+    private int MemberTotal => _groups.Sum(group => group.MemberCount);
+
+    private int OwnerTotal => _groups
+        .Select(group => group.OwnerAccountName)
+        .Where(account => !string.IsNullOrWhiteSpace(account))
+        .Distinct(StringComparer.OrdinalIgnoreCase)
+        .Count();
+
+    private string HeroText => _groups.Count switch
+    {
+        0 => T("Aucun groupe n'est accessible avec votre périmètre actuel.", "No groups are visible within your current scope."),
+        1 => T("Un groupe est accessible avec votre périmètre actuel.", "One group is visible within your current scope."),
+        _ => T($"{_groups.Count} groupes sont accessibles avec votre périmètre actuel.", $"{_groups.Count} groups are visible within your current scope.")
+    };
+
+    private string DirectoryModeLabel =>
+        Configuration["Guichet:Directory:Mode"]?.Equals("Ldap", StringComparison.OrdinalIgnoreCase) == true
+            ? "AD / LDAP"
+            : T("Jeu de démo", "Demo dataset");
+
+    private string SyncLabel => _snapshot is null
+        ? T("non synchronisé", "not synced")
+        : T($"lu à {DisplayClock.FormatTime(_snapshot.CapturedAt)}", $"read at {DisplayClock.FormatTime(_snapshot.CapturedAt)}");
+
+    protected override async Task OnInitializedAsync()
+    {
+        _user = await CurrentUser.GetAsync();
+        await LoadAsync();
+
+        if (_groups.Count > 0)
+        {
+            await SelectAsync(_groups[0].Name);
+        }
+    }
+
+    private async Task ReloadAsync()
+    {
+        _selected = null;
+        await LoadAsync();
+
+        if (_groups.Count > 0)
+        {
+            await SelectAsync(_groups[0].Name);
+        }
+    }
+
+    private async Task LoadAsync()
+    {
+        _loading = true;
+        _error = null;
+
+        try
+        {
+            _snapshot = await Directory.GetVisibleAsync();
+            _groups = _snapshot.Groups;
+
+            if (_selected is not null && _groups.All(group => group.Name != _selected.Group.Name))
+            {
+                _selected = null;
+            }
+        }
+        catch (DirectoryUnavailableException exception)
+        {
+            _groups = [];
+            _selected = null;
+            _error = exception.Message;
+        }
+        finally
+        {
+            _loading = false;
+        }
+    }
+
+    private async Task SelectAsync(string name, bool force = false)
+    {
+        var sameGroup = _selected?.Group.Name.Equals(name, StringComparison.OrdinalIgnoreCase) == true;
+        if (!force && sameGroup)
+        {
+            return;
+        }
+
+        _detailLoading = true;
+        _error = null;
+
+        if (!sameGroup)
+        {
+            _membershipMessage = null;
+            _membershipFailed = false;
+        }
+
+        try
+        {
+            _selected = await Directory.GetGroupAsync(name);
+        }
+        catch (DirectoryUnavailableException exception)
+        {
+            _selected = null;
+            _error = exception.Message;
+        }
+        finally
+        {
+            _detailLoading = false;
+        }
+    }
+
+    private void PrepareRemoval(string accountName)
+    {
+        _memberIdentity = accountName;
+        _membershipMessage = null;
+        _membershipFailed = false;
+    }
+
+    private async Task AddMemberAsync() => await SubmitMembershipAsync(add: true);
+
+    private async Task RemoveMemberAsync() => await SubmitMembershipAsync(add: false);
+
+    private async Task SubmitMembershipAsync(bool add)
+    {
+        if (_membershipBusy || _selected is null)
+        {
+            return;
+        }
+
+        _membershipBusy = true;
+        _membershipMessage = null;
+        _membershipFailed = false;
+        var groupName = _selected.Group.Name;
+
+        try
+        {
+            var result = add
+                ? await Memberships.AddAsync(groupName, _memberIdentity, _membershipReason)
+                : await Memberships.RemoveAsync(groupName, _memberIdentity, _membershipReason);
+
+            _membershipFailed = !result.Succeeded;
+            _membershipMessage = result.Message;
+
+            if (result.Succeeded)
+            {
+                _memberIdentity = "";
+                _membershipReason = "";
+                await LoadAsync();
+                await SelectAsync(groupName, force: true);
+            }
+        }
+        catch (DirectoryUnavailableException exception)
+        {
+            _membershipFailed = true;
+            _membershipMessage = exception.Message;
+        }
+        finally
+        {
+            _membershipBusy = false;
+        }
+    }
+
+    private void ClearMembership()
+    {
+        _memberIdentity = "";
+        _membershipReason = "";
+        _membershipMessage = null;
+        _membershipFailed = false;
+    }
+
+    private bool MatchesQuery(DirectoryGroupSummary group)
+    {
+        if (string.IsNullOrWhiteSpace(_query))
+        {
+            return true;
+        }
+
+        var query = _query.Trim();
+        return group.Name.Contains(query, StringComparison.OrdinalIgnoreCase)
+               || group.Description.Contains(query, StringComparison.OrdinalIgnoreCase)
+               || (group.OwnerName?.Contains(query, StringComparison.OrdinalIgnoreCase) ?? false)
+               || group.OrganizationalUnit.Contains(query, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static string UnitLabel(string organizationalUnit)
+    {
+        var first = organizationalUnit.Split(',')[0];
+        return first.StartsWith("OU=", StringComparison.OrdinalIgnoreCase) ? first[3..] : first;
+    }
+
+    private static string Initials(string? name)
+    {
+        if (string.IsNullOrWhiteSpace(name))
+        {
+            return "—";
+        }
+
+        var parts = name.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        return parts.Length >= 2
+            ? string.Concat(parts.Take(2).Select(part => char.ToUpperInvariant(part[0])))
+            : name[..Math.Min(2, name.Length)].ToUpperInvariant();
+    }
+
+    private string FormatDate(DateTimeOffset? value) => value is null
+        ? "—"
+        : DisplayClock.FormatDateTimeCompact(value.Value, Lang.IsEnglish);
+
+    private static string Aria(bool value) => value ? "true" : "false";
+}

@@ -1,0 +1,68 @@
+﻿<!DOCTYPE html>
+<html lang="fr-CA">
+
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#0d2b45" />
+    <base href="/" />
+    <link rel="icon" href="favicon.svg" type="image/svg+xml" />
+    <script>
+        (() => {
+            const key = 'guichet.theme';
+            const root = document.documentElement;
+            const meta = document.querySelector('meta[name="theme-color"]');
+            let dark = false;
+            try { dark = localStorage.getItem(key) === 'dark'; } catch { }
+            const apply = (value) => {
+                root.dataset.theme = value ? 'dark' : 'light';
+                if (meta) meta.content = value ? '#08131d' : '#0d2b45';
+            };
+            apply(dark);
+            window.guichetTheme = {
+                isDark: () => root.dataset.theme === 'dark',
+                toggle: () => {
+                    const next = !window.guichetTheme.isDark();
+                    apply(next);
+                    try { localStorage.setItem(key, next ? 'dark' : 'light'); } catch { }
+                    return next;
+                }
+            };
+            const langKey = 'guichet.lang';
+            const applyLang = (val) => {
+                const normalized = val === 'en' ? 'en' : 'fr';
+                root.lang = normalized === 'en' ? 'en-CA' : 'fr-CA';
+                return normalized;
+            };
+            let initialLang = 'fr';
+            try { initialLang = localStorage.getItem(langKey) === 'en' ? 'en' : 'fr'; } catch { }
+            applyLang(initialLang);
+            window.guichetLang = {
+                get: () => {
+                    try { return localStorage.getItem(langKey) === 'en' ? 'en' : 'fr'; } catch { return 'fr'; }
+                },
+                set: (val) => {
+                    const normalized = applyLang(val);
+                    try { localStorage.setItem(langKey, normalized); } catch { }
+                    return normalized;
+                }
+            };
+        })();
+    </script>
+    <ResourcePreloader />
+    <link rel="preload" href="polices/dmsans-latin.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href="polices/sora-latin.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="stylesheet" href="@Assets["polices.css"]" />
+    <link rel="stylesheet" href="@Assets["app.css"]" />
+    <link rel="stylesheet" href="@Assets["Guichet.Acces.Web.styles.css"]" />
+    <ImportMap />
+    <HeadOutlet @rendermode="InteractiveServer" />
+</head>
+
+<body>
+    <Routes @rendermode="InteractiveServer" />
+    <ReconnectModal />
+    <script src="@Assets["_framework/blazor.web.js"]"></script>
+</body>
+
+</html>

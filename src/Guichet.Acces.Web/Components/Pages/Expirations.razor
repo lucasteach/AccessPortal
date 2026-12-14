@@ -1,0 +1,689 @@
+@page "/expirations"
+@attribute [Authorize(Policy = "GuichetGovernance")]
+@inherits LocalizedPageBase
+@using System.Globalization
+@using Guichet.Acces.Application.Expirations
+@using Microsoft.Extensions.Options
+@inject MembershipExpirationService ExpirationService
+@inject DirectoryGroupService Directory
+@inject ICurrentUserAccessor CurrentUser
+@inject IOptions<ExpirationOptions> ExpirationOptions
+@inject TimeProvider Clock
+@inject DisplayClock DisplayClock
+@inject IConfiguration Configuration
+
+<PageTitle>@T("Expirations — Guichet des accès", "Expirations — Access Portal")</PageTitle>
+
+<section class="hero">
+    <div>
+        <p class="hero-eyebrow">@T("Gouvernance / Expirations", "Governance / Expirations")</p>
+        <h1>@T("Échéances des adhésions", "Membership Expirations")</h1>
+        <p>
+            @T("Planifiez la fin d'une adhésion. Le propriétaire reçoit un préavis sept jours avant l'échéance, puis la tâche planifiée retire l'accès et consigne l'opération au registre. Une échéance peut être prolongée ou annulée à tout moment avant le retrait.",
+               "Schedule an end date for a group membership. The owner receives advance notice seven days before expiry, then the scheduled sweep removes access and logs the action. Expirations can be extended or cancelled at any time before removal.")
+        </p>
+        <span class="hero-badge">@ActiveCount @T("adhésion(s) suivie(s)", "tracked membership(s)")</span>
+        @if (CancelledCount > 0)
+        {
+            <span class="hero-badge">@CancelledCount @T("échéance(s) annulée(s)", "cancelled expiration(s)")</span>
+        }
+    </div>
+    <div class="hero-search">
+        @if (CanManage)
+        {
+            <button class="btn ghost" type="button" @onclick="RunAsync" disabled="@_busy">
+                @T("Exécuter le balayage maintenant", "Run Sweep Now")
+            </button>
+            <span class="hint">@T($"Balayage toutes les {SweepMinutes} minutes · écriture {(WritesEnabled ? "active" : "désactivée")}", $"Sweep every {SweepMinutes} minutes · writes {(WritesEnabled ? "enabled" : "disabled")}")</span>
+        }
+        else
+        {
+            <span class="hint">@T("Lecture seule · les propriétaires planifient les échéances", "Read-only · owners schedule expirations")</span>
+        }
+    </div>
+</section>
+
+<section class="stats" aria-label="@T("Résumé des expirations", "Expirations summary")">
+    <div>
+        <span>@T("Planifiées", "Scheduled")</span>
+        <strong>@PlannedCount</strong>
+    </div>
+    <div>
+        <span>@T("Sous préavis", "Notice Sent")</span>
+        <strong>@NoticeCount</strong>
+    </div>
+    <div>
+        <span>@T("À retirer", "Due for Removal")</span>
+        <strong>@OverdueCount</strong>
+    </div>
+    <div>
+        <span>@T("Terminées", "Completed")</span>
+        <strong>@CompletedCount</strong>
+    </div>
+</section>
+
+@if (_message is not null)
+{
+    <div class="banner @(_failed ? "error" : "success")" role="status">
+        <strong>@(_failed ? T("Opération impossible", "Operation Failed") : T("Opération effectuée", "Operation Completed"))</strong>
+        <span>@_message</span>
+    </div>
+}
+
+<div class="workspace">
+    <section class="queue" aria-label="@T("Planification d'une expiration", "Schedule an expiration")">
+        <header class="with-chip">
+            <h2>@T("Nouvelle échéance", "New Expiration")</h2>
+            <span class="read-only-chip">@(CanManage ? T("Propriétaire", "Owner") : T("Lecture seule", "Read-only"))</span>
+        </header>
+
+        @if (_loading)
+        {
+            <p class="empty">@T("Chargement des groupes…", "Loading groups…")</p>
+        }
+        else if (!CanManage)
+        {
+            <div class="import-form">
+                <p class="read-only-note">
+                    @T("Lecture seule : vous pouvez consulter les échéances de votre périmètre. Seul un propriétaire de groupe peut planifier ou modifier une expiration.",
+                       "Read-only: you can view expirations within your scope. Only a group owner can schedule or modify an expiration.")
+                </p>
+            </div>
+        }
+        else if (_groups.Count == 0)
+        {
+            <p class="empty">@T("Aucun groupe géré n'est disponible avec votre périmètre.", "No managed groups are available in your scope.")</p>
+        }
+        else
+        {
+            <div class="request-form expiration-form">
+                <label for="expiry-group">@T("Groupe", "Group") <span>@T("Groupes dont vous êtes propriétaire", "Groups you own")</span></label>
+                <select id="expiry-group" @bind="_groupName" @bind:after="OnGroupChangedAsync">
+                    @foreach (var group in _groups)
+                    {
+                        <option value="@group.Name">@group.Name</option>
+                    }
+                </select>
+
+                <label for="expiry-member">@T("Membre", "Member") <span>@T("Compte actuellement membre du groupe", "Account currently in the group")</span></label>
+                <select id="expiry-member" @bind="_memberIdentity">
+                    @if (Members.Count == 0)
+                    {
+                        <option value="">@T("Aucun membre actif", "No active members")</option>
+                    }
+                    else
+                    {
+                        @foreach (var member in Members)
+                        {
+                            <option value="@member.AccountName">
+                                @member.DisplayName · @member.AccountName
+                            </option>
+                        }
+                    }
+                </select>
+
+                <label for="expiry-date">@T("Date et heure de fin", "End Date & Time") <span>@T("Retrait automatique à cette échéance", "Automatic removal at this time")</span></label>
+                <input id="expiry-date"
+                       type="datetime-local"
+                       value="@_endsAt.ToString("yyyy-MM-ddTHH:mm", CultureInfo.InvariantCulture)"
+                       @onchange="OnEndsAtChanged" />
+
+                <label for="expiry-reason">@T("Motif de l'échéance", "Expiration Rationale") <span>@T("Requis et consigné au registre", "Required and audited")</span></label>
+                <textarea id="expiry-reason"
+                          @bind="_reason"
+                          maxlength="600"
+                          placeholder="@T("Par exemple : fin d'un mandat, accès temporaire ou revue annuelle.", "e.g. End of contract, temporary access, or annual review.")"></textarea>
+
+                @if (_scheduleMessage is not null)
+                {
+                    <p class="@(_scheduleFailed ? "form-error" : "membership-ok")" role="status">
+                        @_scheduleMessage
+                    </p>
+                }
+
+                <div class="actions">
+                    <button class="btn primary"
+                            type="button"
+                            @onclick="ScheduleAsync"
+                            disabled="@(_busy || Members.Count == 0)">
+                        @T("Planifier l'expiration", "Schedule Expiration")
+                    </button>
+                </div>
+
+                <p class="fine">
+                    <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
+                        <circle cx="10" cy="10" r="7.5" />
+                        <path d="M10 9v4.5M10 6.5v.6" />
+                    </svg>
+                    @T("Le préavis est envoyé dans l'application et par courriel lorsque SMTP est activé. Le retrait utilise le droit Write Members du compte de service.",
+                       "Advance notice is sent in-app and by email when SMTP is enabled. Removal uses the service account's Write Members permission.")
+                </p>
+            </div>
+
+            @if (ActiveItems.Count > 0)
+            {
+                <div class="request-form expiration-form expiration-manage">
+                    <h3>@T("Prolonger ou annuler une échéance", "Extend or Cancel an Expiration")</h3>
+
+                    <label for="expiry-target">
+                        @T("Échéance", "Expiration")
+                        <span>@T("Adhésions suivies de votre périmètre", "Tracked memberships in your scope")</span>
+                    </label>
+                    <select id="expiry-target" @bind="_targetId" @bind:after="OnTargetChanged">
+                        @foreach (var item in ActiveItems)
+                        {
+                            <option value="@item.Id">
+                                @item.GroupName · @item.MemberDisplayName · @FormatShort(item.EndsAt)
+                            </option>
+                        }
+                    </select>
+
+                    <label for="expiry-new-date">
+                        @T("Nouvelle échéance", "New End Date")
+                        <span>@T("Postérieure à l'échéance actuelle", "Must be later than current expiration")</span>
+                    </label>
+                    <input id="expiry-new-date"
+                           type="datetime-local"
+                           value="@_newEndsAt.ToString("yyyy-MM-ddTHH:mm", CultureInfo.InvariantCulture)"
+                           @onchange="OnNewEndsAtChanged" />
+
+                    <label for="expiry-change-reason">
+                        @T("Motif", "Reason")
+                        <span>@T("Requis et consigné au registre", "Required and audited")</span>
+                    </label>
+                    <textarea id="expiry-change-reason"
+                              @bind="_changeReason"
+                              maxlength="600"
+                              placeholder="@T("Par exemple : mandat prolongé, projet reporté ou adhésion à conserver.", "e.g. Contract extended, project rescheduled, or membership kept.")"></textarea>
+
+                    @if (_changeMessage is not null)
+                    {
+                        <p class="@(_changeFailed ? "form-error" : "membership-ok")" role="status">
+                            @_changeMessage
+                        </p>
+                    }
+
+                    <div class="actions">
+                        <button class="btn primary"
+                                type="button"
+                                @onclick="ExtendAsync"
+                                disabled="@_busy">
+                            @T("Prolonger", "Extend")
+                        </button>
+                        <button class="btn ghost"
+                                type="button"
+                                @onclick="CancelExpirationAsync"
+                                disabled="@_busy">
+                            @T("Annuler l'expiration", "Cancel Expiration")
+                        </button>
+                    </div>
+
+                    <p class="fine">
+                        <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
+                            <circle cx="10" cy="10" r="7.5" />
+                            <path d="M10 9v4.5M10 6.5v.6" />
+                        </svg>
+                        @T("Prolonger reporte la date et réarme le préavis ; annuler conserve l'adhésion et clôt l'échéance. Les deux opérations sont consignées au registre avec leur motif.",
+                           "Extending pushes the date forward and resets the notice; cancelling keeps the membership and closes the schedule. Both actions are audited with their rationale.")
+                    </p>
+                </div>
+            }
+        }
+    </section>
+
+    <section class="detail" aria-label="@T("Échéances planifiées", "Scheduled expirations")">
+        <p class="eyebrow">@T("Suivi", "Tracking")</p>
+        <h2>@T("Adhésions à échéance", "Expiring Memberships")</h2>
+        <p class="detail-sub">
+            @T($"Préavis configuré à {ExpirationOptions.Value.NoticeDays} jour(s). Les retraits s'exécutent automatiquement lorsque l'écriture déléguée est active.",
+               $"Advance notice configured at {ExpirationOptions.Value.NoticeDays} day(s). Removals run automatically when delegated writes are enabled.")
+        </p>
+
+        @if (_loading)
+        {
+            <p class="empty">@T("Chargement des échéances…", "Loading expirations…")</p>
+        }
+        else if (_items.Count == 0)
+        {
+            <p class="empty">@T("Aucune adhésion à échéance pour votre périmètre.", "No expiring memberships in your scope.")</p>
+        }
+        else
+        {
+            <div class="import-table-wrap" role="region" aria-label="@T("Tableau des échéances", "Expirations table")" tabindex="0">
+                <table class="import-table expiration-table">
+                    <thead>
+                        <tr>
+                            <th>@T("Échéance", "Expiration")</th>
+                            <th>@T("Groupe · membre", "Group · Member")</th>
+                            <th>@T("Préavis", "Notice")</th>
+                            <th>@T("Statut", "Status")</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var item in _items)
+                        {
+                            <tr class="@(StatusClass(item) == "refused" ? "invalid" : "")">
+                                <td>
+                                    <strong>@FormatDate(item.EndsAt)</strong>
+                                    <small>@Relative(item)</small>
+                                </td>
+                                <td>
+                                    <strong>@item.GroupName</strong>
+                                    <small>
+                                        @item.MemberDisplayName · <span class="mono">@item.MemberIdentity</span>
+                                    </small>
+                                    <small>@item.Reason</small>
+                                    @if (!string.IsNullOrWhiteSpace(item.LastError))
+                                    {
+                                        <small class="error-note">@item.LastError</small>
+                                    }
+                                </td>
+                                <td>
+                                    @if (item.IsClosed)
+                                    {
+                                        <span>—</span>
+                                    }
+                                    else if (item.NoticeSentAt is { } notice)
+                                    {
+                                        <span>@T("Envoyé le", "Sent on") @FormatShort(notice)</span>
+                                    }
+                                    else
+                                    {
+                                        <span>@T("À venir", "Upcoming")</span>
+                                    }
+                                </td>
+                                <td>
+                                    <span class="status @StatusClass(item)">@StatusLabel(item)</span>
+                                    @if (item.CancelledAt is { } cancelledAt)
+                                    {
+                                        <small>@T("Annulée le", "Cancelled on") @FormatShort(cancelledAt)</small>
+                                        @if (!string.IsNullOrWhiteSpace(item.CancellationReason))
+                                        {
+                                            <small>@item.CancellationReason</small>
+                                        }
+                                    }
+                                    else if (item.CompletedAt is { } completed)
+                                    {
+                                        <small>@T("Le", "On") @FormatShort(completed)</small>
+                                    }
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        }
+    </section>
+</div>
+
+@code {
+    private IReadOnlyList<MembershipExpiration> _items = [];
+    private IReadOnlyList<DirectoryGroupSummary> _groups = [];
+    private DirectoryGroupDetails? _groupDetails;
+    private CurrentUserContext? _user;
+    private string _groupName = "";
+    private string _memberIdentity = "";
+    private string _reason = "";
+    private DateTime _endsAt = DateTime.Today.AddDays(30).AddHours(17);
+    private string _targetId = "";
+    private DateTime _newEndsAt = DateTime.Today.AddDays(30).AddHours(17);
+    private string _changeReason = "";
+    private string? _message;
+    private string? _scheduleMessage;
+    private string? _changeMessage;
+    private bool _failed;
+    private bool _scheduleFailed;
+    private bool _changeFailed;
+    private bool _busy;
+    private bool _loading = true;
+
+    private bool CanManage => _user?.HasRole(AppRoles.Owner) == true;
+
+    private bool WritesEnabled =>
+        Configuration.GetValue<bool>("Guichet:Directory:WritesEnabled");
+
+    private int SweepMinutes => ExpirationOptions.Value.SweepMinutes;
+
+    private IReadOnlyList<DirectoryMember> Members =>
+        _groupDetails?.Members
+            .Where(member => member.Enabled)
+            .OrderBy(member => member.DisplayName, StringComparer.OrdinalIgnoreCase)
+            .ToArray() ?? [];
+
+    private IEnumerable<MembershipExpiration> Active =>
+        _items.Where(item => item.IsActive);
+
+    private IReadOnlyList<MembershipExpiration> ActiveItems =>
+        Active.OrderBy(item => item.EndsAt).ToArray();
+
+    private int ActiveCount => Active.Count();
+
+    private int PlannedCount => Active.Count(item =>
+        item.EndsAt > Clock.GetUtcNow().AddDays(ExpirationOptions.Value.NoticeDays));
+
+    private int NoticeCount => Active.Count(item =>
+        item.EndsAt > Clock.GetUtcNow()
+        && item.EndsAt <= Clock.GetUtcNow().AddDays(ExpirationOptions.Value.NoticeDays));
+
+    private int OverdueCount => Active.Count(item => item.EndsAt <= Clock.GetUtcNow());
+
+    private int CompletedCount => _items.Count(item =>
+        item.Status == MembershipExpirationStatus.Completed);
+
+    private int CancelledCount => _items.Count(item =>
+        item.Status == MembershipExpirationStatus.Cancelled);
+
+    protected override async Task OnInitializedAsync()
+    {
+        var defaultEnd = DisplayClock.ToDisplayTime(Clock.GetUtcNow()).Date.AddDays(30).AddHours(17);
+        _endsAt = defaultEnd;
+        _newEndsAt = defaultEnd;
+        _user = await CurrentUser.GetAsync();
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        _loading = true;
+
+        try
+        {
+            var all = await ExpirationService.ListAsync();
+            _items = _user?.HasRole(AppRoles.Auditor) == true
+                ? all
+                : all.Where(item =>
+                        _user?.ManagedGroups.Contains(item.GroupName) == true)
+                    .ToArray();
+
+            SyncTarget();
+
+            var snapshot = await Directory.GetVisibleAsync();
+            _groups = snapshot.Groups;
+
+            if (string.IsNullOrWhiteSpace(_groupName)
+                || _groups.All(group => !group.Name.Equals(_groupName, StringComparison.OrdinalIgnoreCase)))
+            {
+                _groupName = _groups.FirstOrDefault()?.Name ?? "";
+            }
+
+            await LoadMembersAsync();
+        }
+        catch (DirectoryUnavailableException exception)
+        {
+            _failed = true;
+            _message = exception.Message;
+        }
+        finally
+        {
+            _loading = false;
+        }
+    }
+
+    private async Task LoadMembersAsync()
+    {
+        _groupDetails = string.IsNullOrWhiteSpace(_groupName)
+            ? null
+            : await Directory.GetGroupAsync(_groupName);
+
+        _memberIdentity = Members.Any(member =>
+            member.AccountName.Equals(_memberIdentity, StringComparison.OrdinalIgnoreCase))
+            ? _memberIdentity
+            : Members.FirstOrDefault()?.AccountName ?? "";
+    }
+
+    private async Task OnGroupChangedAsync()
+    {
+        _scheduleMessage = null;
+        _scheduleFailed = false;
+        await LoadMembersAsync();
+    }
+
+    private void OnEndsAtChanged(ChangeEventArgs args)
+    {
+        if (DateTime.TryParse(
+                args.Value?.ToString(),
+                CultureInfo.InvariantCulture,
+                DateTimeStyles.None,
+                out var value))
+        {
+            _endsAt = value;
+        }
+    }
+
+    private async Task ScheduleAsync()
+    {
+        if (_busy)
+        {
+            return;
+        }
+
+        _busy = true;
+        _scheduleMessage = null;
+        _scheduleFailed = false;
+
+        try
+        {
+            var result = await ExpirationService.ScheduleAsync(
+                _groupName,
+                _memberIdentity,
+                DisplayClock.FromDisplayLocal(_endsAt),
+                _reason);
+
+            _scheduleFailed = !result.Succeeded;
+            _scheduleMessage = result.Message;
+
+            if (result.Succeeded)
+            {
+                _reason = "";
+                _message = result.Message;
+                _failed = false;
+                await LoadAsync();
+            }
+        }
+        catch (DirectoryUnavailableException exception)
+        {
+            _scheduleFailed = true;
+            _scheduleMessage = exception.Message;
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private async Task RunAsync()
+    {
+        if (_busy)
+        {
+            return;
+        }
+
+        _busy = true;
+        _message = null;
+        _failed = false;
+
+        try
+        {
+            var result = await ExpirationService.RunAsync();
+            _failed = !result.Ran;
+            _message = result.Ran
+                ? $"{result.Removed} adhésion(s) retirée(s), {result.NoticesSent} préavis envoyé(s)"
+                  + (result.Failed > 0 ? $", {result.Failed} échec(s)." : ".")
+                : result.SkippedReason;
+
+            await LoadAsync();
+        }
+        catch (DirectoryUnavailableException exception)
+        {
+            _failed = true;
+            _message = exception.Message;
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private void OnTargetChanged() => SyncNewEndsAt();
+
+    private void OnNewEndsAtChanged(ChangeEventArgs args)
+    {
+        if (DateTime.TryParse(
+                args.Value?.ToString(),
+                CultureInfo.InvariantCulture,
+                DateTimeStyles.None,
+                out var value))
+        {
+            _newEndsAt = value;
+        }
+    }
+
+    private async Task ExtendAsync()
+    {
+        if (_busy || string.IsNullOrWhiteSpace(_targetId))
+        {
+            return;
+        }
+
+        _busy = true;
+        _changeMessage = null;
+        _changeFailed = false;
+
+        try
+        {
+            var result = await ExpirationService.ExtendAsync(
+                _targetId,
+                DisplayClock.FromDisplayLocal(_newEndsAt),
+                _changeReason);
+
+            _changeFailed = !result.Succeeded;
+            _changeMessage = result.Message;
+
+            if (result.Succeeded)
+            {
+                _changeReason = "";
+                _message = result.Message;
+                _failed = false;
+                await LoadAsync();
+            }
+        }
+        catch (DirectoryUnavailableException exception)
+        {
+            _changeFailed = true;
+            _changeMessage = exception.Message;
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private async Task CancelExpirationAsync()
+    {
+        if (_busy || string.IsNullOrWhiteSpace(_targetId))
+        {
+            return;
+        }
+
+        _busy = true;
+        _changeMessage = null;
+        _changeFailed = false;
+
+        try
+        {
+            var result = await ExpirationService.CancelAsync(_targetId, _changeReason);
+
+            _changeFailed = !result.Succeeded;
+            _changeMessage = result.Message;
+
+            if (result.Succeeded)
+            {
+                _changeReason = "";
+                _message = result.Message;
+                _failed = false;
+                await LoadAsync();
+            }
+        }
+        catch (DirectoryUnavailableException exception)
+        {
+            _changeFailed = true;
+            _changeMessage = exception.Message;
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private void SyncTarget()
+    {
+        var active = ActiveItems;
+
+        if (active.Count == 0)
+        {
+            _targetId = "";
+            return;
+        }
+
+        if (active.All(item => !item.Id.Equals(_targetId, StringComparison.Ordinal)))
+        {
+            _targetId = active[0].Id;
+        }
+
+        SyncNewEndsAt();
+    }
+
+    private void SyncNewEndsAt()
+    {
+        var target = ActiveItems.FirstOrDefault(item => item.Id == _targetId);
+        _newEndsAt = target is null
+            ? DisplayClock.ToDisplayTime(Clock.GetUtcNow()).Date.AddDays(30).AddHours(17)
+            : DisplayClock.ToDisplayTime(target.EndsAt).DateTime.AddDays(30);
+    }
+
+    private string StatusLabel(MembershipExpiration item) => item.Status switch
+    {
+        MembershipExpirationStatus.Completed => T("Terminée", "Completed"),
+        MembershipExpirationStatus.Cancelled => T("Annulée", "Cancelled"),
+        _ => item.EndsAt <= Clock.GetUtcNow()
+            ? T("À retirer", "Due")
+            : item.EndsAt <= Clock.GetUtcNow().AddDays(ExpirationOptions.Value.NoticeDays)
+                ? T("Sous préavis", "Notice Sent")
+                : T("Planifiée", "Scheduled")
+    };
+
+    private string StatusClass(MembershipExpiration item) => item.Status switch
+    {
+        MembershipExpirationStatus.Completed => "approved",
+        MembershipExpirationStatus.Cancelled => "cancelled",
+        _ => item.EndsAt <= Clock.GetUtcNow() ? "refused" : "pending"
+    };
+
+    private string Relative(MembershipExpiration item)
+    {
+        if (item.Status == MembershipExpirationStatus.Completed)
+        {
+            return T("Adhésion retirée", "Membership removed");
+        }
+
+        if (item.Status == MembershipExpirationStatus.Cancelled)
+        {
+            return T("Adhésion conservée", "Membership kept");
+        }
+
+        var days = (item.EndsAt - Clock.GetUtcNow()).TotalDays;
+        return days switch
+        {
+            <= 0 => T("Échéance atteinte", "Expired"),
+            < 1 => T("Moins d'une journée", "Less than a day"),
+            < 2 => T("Dans 1 jour", "In 1 day"),
+            _ => T($"Dans {Math.Ceiling(days)} jours", $"In {Math.Ceiling(days)} days")
+        };
+    }
+
+    private string FormatDate(DateTimeOffset value) =>
+        DisplayClock.FormatDateTime(value, Lang.IsEnglish);
+
+    private string FormatShort(DateTimeOffset value) =>
+        DisplayClock.FormatDate(value, Lang.IsEnglish);
+}

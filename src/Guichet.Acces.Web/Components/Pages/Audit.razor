@@ -1,0 +1,395 @@
+@page "/audit"
+@attribute [Authorize(Policy = "GuichetAuditor")]
+@inherits LocalizedPageBase
+@using System.Globalization
+@using Guichet.Acces.Application.Auditing
+@inject IAuditLog AuditLog
+@inject DisplayClock DisplayClock
+@inject TimeProvider Clock
+
+<PageTitle>@T("Journal d'audit — Guichet des accès", "Audit Log — Access Portal")</PageTitle>
+
+<section class="hero">
+    <div>
+        <p class="hero-eyebrow">@T("Gouvernance / Audit", "Governance / Audit")</p>
+        <h1>@T("Journal d'audit", "Audit Log")</h1>
+        <p>
+            @T("Registre immuable des décisions et opérations d'adhésion. Filtrez les événements par acteur, groupe, date, action ou résultat, puis exportez le résultat en CSV.",
+               "Immutable log of access decisions and membership operations. Filter events by actor, group, date, action, or outcome, then export to CSV.")
+        </p>
+        <span class="hero-badge">@Total @T("événement(s) conservé(s)", "recorded event(s)")</span>
+    </div>
+    <div class="hero-search">
+        <a class="btn primary" href="@ExportUrl" download>@T("Exporter CSV", "Export CSV")</a>
+        <button class="btn ghost" type="button" @onclick="VerifyAsync" disabled="@_verifying">
+            @(_verifying ? T("Vérification…", "Verifying…") : T("Vérifier l'intégrité", "Verify Integrity"))
+        </button>
+        <span class="hint">@T("Chaîne d'intégrité SHA-256 · lecture seule", "SHA-256 integrity chain · read-only")</span>
+    </div>
+</section>
+
+<section class="stats" aria-label="@T("Résumé du journal d'audit", "Audit log summary")">
+    <div>
+        <span>@T("Événements", "Events")</span>
+        <strong>@Total</strong>
+    </div>
+    <div>
+        <span>@T("Succès", "Succeeded")</span>
+        <strong>@SuccessCount</strong>
+    </div>
+    <div>
+        <span>@T("Échecs", "Failed")</span>
+        <strong>@FailureCount</strong>
+    </div>
+    <div>
+        <span>@T("Intégrité", "Integrity")</span>
+        <strong class="@(_chainStateClass)">
+            @_chainLabel
+        </strong>
+    </div>
+</section>
+
+<div class="audit-layout">
+    <aside class="queue audit-filters" aria-label="@T("Filtres du journal d'audit", "Audit log filters")">
+        <header class="with-chip">
+            <h2>@T("Filtres", "Filters")</h2>
+            <span class="read-only-chip">@T("Auditeur", "Auditor")</span>
+        </header>
+
+        <div class="request-form audit-form">
+            <label for="audit-actor">@T("Acteur", "Actor") <span>@T("Nom ou adresse du compte", "Account name or email")</span></label>
+            <input id="audit-actor" @bind="_actor" placeholder="Sophie Tremblay" />
+
+            <label for="audit-group">@T("Groupe", "Group") <span>@T("Nom du groupe concerné", "Target group name")</span></label>
+            <input id="audit-group" @bind="_group" placeholder="APP-Nom-du-groupe" />
+
+            <label for="audit-action">@T("Action", "Action") <span>@T("Ajout, retrait, décision, import…", "Add, remove, decision, import…")</span></label>
+            <input id="audit-action" @bind="_action" placeholder="@T("Retrait d'adhésion", "Membership removal")" />
+
+            <div class="audit-date-grid">
+                <div>
+                    <label for="audit-from">@T("Du", "From") <span>@T("Date UTC incluse", "Inclusive UTC date")</span></label>
+                    <input id="audit-from"
+                           type="date"
+                           @bind="_fromDate"
+                           @bind:format="yyyy-MM-dd" />
+                </div>
+                <div>
+                    <label for="audit-to">@T("Au", "To") <span>@T("Date UTC incluse", "Inclusive UTC date")</span></label>
+                    <input id="audit-to"
+                           type="date"
+                           @bind="_toDate"
+                           @bind:format="yyyy-MM-dd" />
+                </div>
+            </div>
+
+            <label for="audit-result">@T("Résultat", "Outcome") <span>@T("Issue consignée", "Recorded outcome")</span></label>
+            <select id="audit-result" @bind="_result">
+                <option value="">@T("Tous les résultats", "All outcomes")</option>
+                <option value="Succès">@T("Succès", "Succeeded")</option>
+                <option value="Échec">@T("Échec", "Failed")</option>
+                <option value="Refus">@T("Refus", "Denied", "Rechazo")</option>
+            </select>
+
+            <div class="actions">
+                <button class="btn primary" type="button" @onclick="FilterAsync" disabled="@_loading">
+                    @T("Filtrer", "Filter")
+                </button>
+                <button class="btn ghost" type="button" @onclick="ResetAsync" disabled="@_loading">
+                    @T("Réinitialiser", "Reset")
+                </button>
+                <button class="btn ghost" type="button" @onclick="VerifyAsync" disabled="@_verifying">
+                    @T("Vérifier l'intégrité", "Verify Integrity")
+                </button>
+            </div>
+
+            <p class="fine">
+                <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
+                    <circle cx="10" cy="10" r="7.5" />
+                    <path d="M10 9v4.5M10 6.5v.6" />
+                </svg>
+                @T("Les entrées ne peuvent être ni modifiées ni supprimées. L'export reprend les filtres actifs et neutralise les formules de tableur.",
+                   "Entries cannot be modified or deleted. Exports apply active filters and sanitize spreadsheet formulas.")
+            </p>
+        </div>
+    </aside>
+
+    <section class="detail audit-register" aria-label="@T("Événements d'audit", "Audit events")">
+        <p class="eyebrow">@T("Registre", "Register")</p>
+        <h2>@T("Événements", "Events")</h2>
+        <p class="detail-sub">
+            @T("Tri du plus récent au plus ancien.", "Sorted newest to oldest.") @DisplayNote
+        </p>
+
+        @if (_message is not null)
+        {
+            <div class="banner error" role="alert">
+                <strong>@T("Chargement impossible", "Unable to Load")</strong>
+                <span>@_message</span>
+            </div>
+        }
+
+        @if (_loading)
+        {
+            <p class="empty">@T("Chargement du journal…", "Loading audit log…")</p>
+        }
+        else if (_entries.Count == 0)
+        {
+            <p class="empty">@T("Aucun événement ne correspond aux filtres.", "No events match the current filters.")</p>
+        }
+        else
+        {
+            <div class="import-table-wrap" role="region" aria-label="@T("Registre d'audit", "Audit register")" tabindex="0">
+                <table class="import-table audit-table">
+                    <thead>
+                        <tr>
+                            <th>@T("Horodatage", "Timestamp")</th>
+                            <th>@T("Acteur · action", "Actor · Action")</th>
+                            <th>@T("Groupe · cible", "Group · Target")</th>
+                            <th>@T("Résultat", "Outcome")</th>
+                            <th>@T("Preuve", "Proof")</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var entry in _entries)
+                        {
+                            <tr>
+                                <td>
+                                    <strong>@FormatDate(entry.Timestamp)</strong>
+                                    <small class="mono">@entry.Id[..8]</small>
+                                </td>
+                                <td>
+                                    <strong>@entry.Actor</strong>
+                                    <small>@entry.Action</small>
+                                </td>
+                                <td>
+                                    <strong>@entry.GroupName</strong>
+                                    <small>@entry.Target</small>
+                                    @if (!string.IsNullOrWhiteSpace(entry.Detail))
+                                    {
+                                        <small>@entry.Detail</small>
+                                    }
+                                    @if (!string.IsNullOrWhiteSpace(entry.Reason))
+                                    {
+                                        <small>@T("Motif :", "Reason:") @entry.Reason</small>
+                                    }
+                                </td>
+                                <td>
+                                    <span class="status @ResultClass(entry.Result)">@entry.Result</span>
+                                    <small>@entry.Before → @entry.After</small>
+                                </td>
+                                <td>
+                                    <small class="mono" title="@entry.Hash">@ShortHash(entry.Hash)</small>
+                                    <small class="mono" title="@entry.PreviousHash">@T("Préc.", "Prev.") @ShortHash(entry.PreviousHash)</small>
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+
+            <nav class="actions audit-pagination" aria-label="@T("Pagination du journal d'audit", "Audit log pagination")">
+                <button class="btn ghost" type="button"
+                        @onclick="PreviousPageAsync"
+                        disabled="@(_loading || _page <= 1)">
+                    @T("Précédent", "Previous")
+                </button>
+                <span>@T($"Page {_page} sur {PageCount}", $"Page {_page} of {PageCount}")</span>
+                <button class="btn ghost" type="button"
+                        @onclick="NextPageAsync"
+                        disabled="@(_loading || _page >= PageCount)">
+                    @T("Suivant", "Next")
+                </button>
+            </nav>
+        }
+    </section>
+</div>
+
+@code {
+    private const int PageSize = 50;
+
+    private IReadOnlyList<AuditEntry> _entries = [];
+    private string _actor = "";
+    private string _group = "";
+    private string _action = "";
+    private string _result = "";
+    private DateTime? _fromDate;
+    private DateTime? _toDate;
+    private string? _message;
+    private bool _loading = true;
+    private bool _verifying;
+    private bool? _chainValid;
+    private int _total;
+    private int _successCount;
+    private int _failureCount;
+    private int _page = 1;
+    private int _pageCount = 1;
+
+    private int Total => _total;
+    private int SuccessCount => _successCount;
+    private int FailureCount => _failureCount;
+    private int PageCount => _pageCount;
+
+    private string DisplayNote => Total == 0
+        ? T("Aucun événement.", "No events.")
+        : T($"{Total} événement(s), page {_page} sur {PageCount}.", $"{Total} event(s), page {_page} of {PageCount}.");
+
+    private string _chainLabel => _chainValid switch
+    {
+        true => T("Vérifiée", "Verified"),
+        false => T("Rompue", "Broken"),
+        null => T("À vérifier", "Not verified")
+    };
+
+    private string _chainStateClass => _chainValid switch
+    {
+        true => "integrity-ok",
+        false => "integrity-bad",
+        null => ""
+    };
+
+    private string ExportUrl
+    {
+        get
+        {
+            var parameters = new List<string>();
+
+            AddParameter(parameters, "acteur", _actor);
+            AddParameter(parameters, "groupe", _group);
+            AddParameter(parameters, "action", _action);
+            AddParameter(parameters, "resultat", _result);
+            AddParameter(parameters, "du", _fromDate?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
+            AddParameter(parameters, "au", _toDate?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
+
+            return parameters.Count == 0
+                ? "/audit/export.csv"
+                : $"/audit/export.csv?{string.Join('&', parameters)}";
+        }
+    }
+
+    protected override Task OnInitializedAsync() => SearchAsync();
+
+    private async Task SearchAsync()
+    {
+        _loading = true;
+        _message = null;
+
+        try
+        {
+            var result = await AuditLog.QueryPageAsync(BuildFilter(), _page, PageSize);
+            _entries = result.Entries;
+            _total = result.Total;
+            _successCount = result.SuccessCount;
+            _failureCount = result.FailureCount;
+            _page = result.Page;
+            _pageCount = result.PageCount;
+        }
+        catch (Exception exception)
+        {
+            _message = exception.Message;
+            _entries = [];
+            _total = 0;
+            _successCount = 0;
+            _failureCount = 0;
+            _page = 1;
+            _pageCount = 1;
+        }
+        finally
+        {
+            _loading = false;
+        }
+    }
+
+    private async Task FilterAsync()
+    {
+        _page = 1;
+        _chainValid = null;
+        await SearchAsync();
+    }
+
+    private async Task ResetAsync()
+    {
+        _actor = "";
+        _group = "";
+        _action = "";
+        _result = "";
+        _fromDate = null;
+        _toDate = null;
+        _page = 1;
+        _chainValid = null;
+        await SearchAsync();
+    }
+
+    private async Task PreviousPageAsync()
+    {
+        if (_page <= 1)
+        {
+            return;
+        }
+
+        _page--;
+        await SearchAsync();
+    }
+
+    private async Task NextPageAsync()
+    {
+        if (_page >= PageCount)
+        {
+            return;
+        }
+
+        _page++;
+        await SearchAsync();
+    }
+
+    private async Task VerifyAsync()
+    {
+        _verifying = true;
+        try
+        {
+            _chainValid = await Task.Run(AuditLog.VerifyChain);
+        }
+        finally
+        {
+            _verifying = false;
+        }
+    }
+
+    private AuditFilter BuildFilter() => new(
+        Actor: _actor,
+        GroupName: _group,
+        From: StartOfDayUtc(_fromDate),
+        ToExclusive: EndOfDayExclusiveUtc(_toDate),
+        Result: _result,
+        Action: _action);
+
+    private static DateTimeOffset? StartOfDayUtc(DateTime? value) => value is { } day
+        ? new DateTimeOffset(DateTime.SpecifyKind(day.Date, DateTimeKind.Utc))
+        : null;
+
+    private static DateTimeOffset? EndOfDayExclusiveUtc(DateTime? value) => value is { } day
+        ? new DateTimeOffset(DateTime.SpecifyKind(day.Date.AddDays(1), DateTimeKind.Utc))
+        : null;
+
+    private static void AddParameter(List<string> parameters, string name, string? value)
+    {
+        if (!string.IsNullOrWhiteSpace(value))
+        {
+            parameters.Add($"{name}={Uri.EscapeDataString(value.Trim())}");
+        }
+    }
+
+    private static bool IsFailure(string result) =>
+        result.Contains("échec", StringComparison.OrdinalIgnoreCase)
+        || result.Contains("refus", StringComparison.OrdinalIgnoreCase)
+        || result.Contains("erreur", StringComparison.OrdinalIgnoreCase)
+        || result.Contains("rejet", StringComparison.OrdinalIgnoreCase);
+
+    private static string ResultClass(string result) => IsFailure(result) ? "refused" : "approved";
+
+    private string FormatDate(DateTimeOffset value) =>
+        DisplayClock.FormatDateTimeWithUtc(value, Lang.IsEnglish);
+
+    private static string ShortHash(string hash) =>
+        hash.Length <= 12 ? hash : hash[..12];
+}

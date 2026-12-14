@@ -1,0 +1,120 @@
+@page "/notifications"
+@attribute [Authorize(Policy = "GuichetUser")]
+@inherits LocalizedPageBase
+@using Guichet.Acces.Application.Notifications
+@inject NotificationService Notifier
+@inject DisplayClock DisplayClock
+
+<PageTitle>@T("Notifications — Guichet des accès", "Notifications — Access Portal")</PageTitle>
+
+<section class="hero">
+    <div>
+        <p class="hero-eyebrow">@T("Traitement / Notifications", "Operations / Notifications")</p>
+        <h1>@T("Notifications", "Notifications")</h1>
+        <p>@T("Suivez les demandes à traiter et les décisions rendues sur vos demandes.", "Track pending requests and decisions made on your requests.")</p>
+        <span class="hero-badge">@_unread @T("non lue(s)", "unread")</span>
+    </div>
+    <div class="hero-search">
+        <button class="btn ghost" type="button" @onclick="MarkAllReadAsync" disabled="@(_unread == 0)">
+            @T("Tout marquer comme lu", "Mark all as read")
+        </button>
+    </div>
+</section>
+
+<section class="detail notification-panel" aria-label="@T("Liste des notifications", "Notification list")">
+    @if (_loading)
+    {
+        <p class="empty">@T("Chargement des notifications…", "Loading notifications…")</p>
+    }
+    else if (_items.Count == 0)
+    {
+        <p class="empty">
+            @T("Aucune notification pour le moment. Elles apparaissent lorsqu'une demande est soumise ou qu'une décision est rendue.",
+               "No notifications yet. They appear when a request is submitted or a decision is recorded.")
+        </p>
+    }
+    else
+    {
+        <div class="notification-list">
+            @foreach (var notification in _items)
+            {
+                <article class="notification @(notification.ReadAt is null ? "unread" : "")">
+                    <span class="notification-dot" aria-hidden="true"></span>
+                    <div class="notification-body">
+                        <div class="notification-top">
+                            <span class="badge @KindClass(notification.Kind)">@KindLabel(notification.Kind)</span>
+                            <time datetime="@notification.CreatedAt.ToString("O")">@FormatDate(notification.CreatedAt)</time>
+                        </div>
+                        <h2>@notification.Title</h2>
+                        <p>@notification.Body</p>
+                        @if (notification.EmailState == "failed")
+                        {
+                            <p class="fine error-note">
+                                @T("Courriel non transmis :", "Email delivery failed:") @notification.EmailError
+                            </p>
+                        }
+                    </div>
+                    @if (notification.ReadAt is null)
+                    {
+                        <button class="link" type="button" @onclick="() => MarkReadAsync(notification.Id)">
+                            @T("Marquer comme lu", "Mark as read")
+                        </button>
+                    }
+                </article>
+            }
+        </div>
+    }
+</section>
+
+@code {
+    private IReadOnlyList<AccessNotification> _items = [];
+    private int _unread;
+    private bool _loading = true;
+
+    protected override async Task OnInitializedAsync()
+    {
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        _items = await Notifier.GetMineAsync();
+        _unread = _items.Count(item => item.ReadAt is null);
+        _loading = false;
+    }
+
+    private async Task MarkReadAsync(string id)
+    {
+        await Notifier.MarkReadAsync(id);
+        await LoadAsync();
+    }
+
+    private async Task MarkAllReadAsync()
+    {
+        await Notifier.MarkAllReadAsync();
+        await LoadAsync();
+    }
+
+    private string KindLabel(NotificationKind kind) => kind switch
+    {
+        NotificationKind.RequestSubmitted => T("À traiter", "Action required"),
+        NotificationKind.RequestApproved => T("Approuvée", "Approved"),
+        NotificationKind.RequestRefused => T("Refusée", "Rejected"),
+        NotificationKind.MembershipExpiring => T("Échéance", "Expiring"),
+        NotificationKind.MembershipExpired => T("Expirée", "Expired"),
+        NotificationKind.MembershipExpirationFailed => T("Échec", "Failed"),
+        _ => kind.ToString()
+    };
+
+    private static string KindClass(NotificationKind kind) => kind switch
+    {
+        NotificationKind.RequestApproved => "approved",
+        NotificationKind.MembershipExpired => "approved",
+        NotificationKind.RequestRefused => "refused",
+        NotificationKind.MembershipExpirationFailed => "refused",
+        _ => "pending"
+    };
+
+    private string FormatDate(DateTimeOffset value) =>
+        DisplayClock.FormatDateTime(value, Lang.IsEnglish);
+}

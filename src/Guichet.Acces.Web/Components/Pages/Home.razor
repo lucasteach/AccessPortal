@@ -1,0 +1,578 @@
+﻿@page "/approbations"
+@attribute [Authorize(Policy = "GuichetGovernance")]
+@inherits LocalizedPageBase
+@using Guichet.Acces.Application.Approvals
+@using Guichet.Acces.Application.Security
+@using Guichet.Acces.Domain.AccessRequests
+@inject ApprovalService Approvals
+@inject ICurrentUserAccessor CurrentUserAccessor
+@inject TimeProvider Clock
+@inject DisplayClock DisplayClock
+@inject IConfiguration Configuration
+
+<PageTitle>@T("Approbations — Guichet des accès", "Approvals — Access Portal")</PageTitle>
+
+<section class="hero">
+    <div>
+        <p class="hero-eyebrow">@T("Traitement / Approbations", "Operations / Approvals")</p>
+        <h1>@T("Demandes à traiter", "Pending Requests")</h1>
+        <p>@HeroText</p>
+        <span class="hero-badge">@PendingLabel</span>
+    </div>
+    <div class="hero-search">
+        <label class="search">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+                <circle cx="11" cy="11" r="6.5" />
+                <path d="M16 16l4 4" />
+            </svg>
+            <input type="search"
+                   @bind="_query"
+                   @bind:event="oninput"
+                   @bind:after="OnSearchAsync"
+                   placeholder="@T("Rechercher un dossier, un groupe…", "Search by ID, group, or person…")"
+                   aria-label="@T("Rechercher un dossier, un groupe ou une personne", "Search by request ID, group, or person")" />
+            <button type="button" aria-label="@T("Rechercher", "Search")">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true">
+                    <circle cx="11" cy="11" r="6.5" />
+                    <path d="M16 16l4 4" />
+                </svg>
+            </button>
+        </label>
+        <span class="hint">@T("Recherche instantanée sur le folio, le groupe ou la personne", "Instant search by folio, group, or requester")</span>
+    </div>
+</section>
+
+<section class="stats" aria-label="@T("Résumé de la file d'attente", "Approval queue summary")">
+    <div>
+        <span>@T("En attente", "Pending")</span>
+        <strong>@_stats.Pending</strong>
+        @if (_stats.Overdue > 0)
+        {
+            <em class="badge amber">@OverdueLabel</em>
+        }
+    </div>
+    <div>
+        <span>@T("Décisions cette semaine", "Decisions This Week")</span>
+        <strong>@_stats.DecidedThisWeek</strong>
+    </div>
+    <div>
+        <span>@T("Délai cible", "Target SLA")</span>
+        <strong>@TargetHours h</strong>
+        <em class="badge neutral">@T("cible", "target")</em>
+    </div>
+    <div>
+        <span>@T("Rôles permanents", "Permanent Roles")</span>
+        <strong>@_stats.PermanentRoles</strong>
+        <em class="badge green">@T("conforme", "compliant")</em>
+    </div>
+</section>
+
+<div class="workspace">
+    <section class="queue" aria-label="@T("File d'attente", "Approval queue")">
+        <header>
+            <h2>@T("File d'attente", "Queue")</h2>
+            <div class="tabs status-tabs" role="tablist" aria-label="@T("Filtrer par état", "Filter by status")">
+                <button class="@StatusTabClass(QueueView.Pending)" @onclick="() => SetStatusAsync(QueueView.Pending)" role="tab" aria-selected="@Aria(_status == QueueView.Pending)">@T("En attente", "Pending") (@StatusCount(QueueView.Pending))</button>
+                <button class="@StatusTabClass(QueueView.Processed)" @onclick="() => SetStatusAsync(QueueView.Processed)" role="tab" aria-selected="@Aria(_status == QueueView.Processed)">@T("Traitées", "Processed") (@StatusCount(QueueView.Processed))</button>
+                <button class="@StatusTabClass(QueueView.All)" @onclick="() => SetStatusAsync(QueueView.All)" role="tab" aria-selected="@Aria(_status == QueueView.All)">@T("Toutes", "All") (@StatusCount(QueueView.All))</button>
+            </div>
+            <div class="tabs kind-tabs" role="tablist" aria-label="@T("Filtrer les demandes", "Filter by type")">
+                <button class="@TabClass(null)" @onclick="() => SetFilterAsync(null)" role="tab" aria-selected="@Aria(_filter is null)">@T("Toutes", "All") (@TabCount(null))</button>
+                <button class="@TabClass(RequestKind.Group)" @onclick="() => SetFilterAsync(RequestKind.Group)" role="tab" aria-selected="@Aria(_filter == RequestKind.Group)">@T("Groupes", "Groups") (@TabCount(RequestKind.Group))</button>
+                <button class="@TabClass(RequestKind.Role)" @onclick="() => SetFilterAsync(RequestKind.Role)" role="tab" aria-selected="@Aria(_filter == RequestKind.Role)">@T("Rôles Entra", "Entra Roles") (@TabCount(RequestKind.Role))</button>
+                <button class="@TabClass(RequestKind.Package)" @onclick="() => SetFilterAsync(RequestKind.Package)" role="tab" aria-selected="@Aria(_filter == RequestKind.Package)">@T("Paquets", "Packages") (@TabCount(RequestKind.Package))</button>
+            </div>
+        </header>
+        <div class="list">
+            @if (_loading)
+            {
+                <p class="empty">@T("Chargement des dossiers…", "Loading requests…")</p>
+            }
+            else if (!VisibleRequests.Any())
+            {
+                <p class="empty">@T("Aucun dossier ne correspond à ce filtre.", "No requests match this filter.")</p>
+            }
+            else
+            {
+                @foreach (var item in VisibleRequests)
+                {
+                    <button class="request @(item.Id == _selected?.Id ? "active" : "")"
+                            type="button"
+                            @onclick="() => Select(item.Id)"
+                            aria-pressed="@Aria(item.Id == _selected?.Id)">
+                        <span class="req-top">
+                            <span class="folio">@item.Id</span>
+                            <span class="when">@Relative(item.SubmittedAt)</span>
+                        </span>
+                        <span class="req-title">@item.Title</span>
+                        <span class="req-meta">@item.Scope · @item.RequesterName</span>
+                        <span class="req-bottom">
+                            <span class="chip @RiskClass(item.Risk)">@RiskLabel(item.Risk)</span>
+                            <span class="chip">@KindLabel(item.Kind)</span>
+                            <span class="status @StatusClass(item.Status)">@StatusLabel(item.Status)</span>
+                        </span>
+                    </button>
+                }
+            }
+        </div>
+    </section>
+
+    <section class="detail" aria-label="@T("Dossier sélectionné", "Selected request")">
+        @if (_selected is { } request)
+        {
+            <span class="stamp @StatusClass(request.Status)">@StatusLabel(request.Status)</span>
+
+            <p class="eyebrow">@request.TypeLabel</p>
+            <h2>@request.Title</h2>
+            <p class="scope">@request.Scope</p>
+
+            <div class="requester">
+                <span class="avatar" aria-hidden="true">@request.RequesterInitials</span>
+                <div>
+                    <strong>@request.RequesterName</strong>
+                    <small>@request.RequesterRole</small>
+                </div>
+                <span class="mail">@request.RequesterEmail</span>
+            </div>
+
+            <dl class="meta">
+                <div>
+                    <dt>@T("Durée demandée", "Requested Duration")</dt>
+                    <dd>@request.Duration</dd>
+                </div>
+                <div>
+                    <dt>@T("Échéance", "Due Date")</dt>
+                    <dd class="@(request.IsOverdue(Clock.GetUtcNow()) ? "overdue" : "")">@FormatDue(request.DueAt)</dd>
+                </div>
+                <div>
+                    <dt>@T("Risque", "Risk")</dt>
+                    <dd><span class="chip @RiskClass(request.Risk)">@RiskLabel(request.Risk)</span></dd>
+                </div>
+                <div>
+                    <dt>@T("Folio", "ID")</dt>
+                    <dd class="mono">@request.Id</dd>
+                </div>
+                <div>
+                    <dt>@T("Soumis", "Submitted")</dt>
+                    <dd>@FormatDateTime(request.SubmittedAt)</dd>
+                </div>
+                <div>
+                    <dt>@T("Statut", "Status")</dt>
+                    <dd>@StatusLabel(request.Status)</dd>
+                </div>
+                @if (request.Kind == RequestKind.Group && request.Status == RequestStatus.Approved)
+                {
+                    <div>
+                        <dt>@T("Adhésion", "Provisioning")</dt>
+                        <dd>@ProvisioningLabel(request)</dd>
+                    </div>
+                }
+            </dl>
+
+            <section class="block">
+                <h3>@T("Justification", "Justification")</h3>
+                <blockquote>@request.Justification</blockquote>
+            </section>
+
+            <section class="block">
+                <h3>@T("Vérifications automatiques", "Automated Checks")</h3>
+                <ul class="checks">
+                    @foreach (var check in request.Checks)
+                    {
+                        <li>
+                            <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                <path d="M4 10.5l3.5 3.5L16 5.5" />
+                            </svg>
+                            <span>@check</span>
+                        </li>
+                    }
+                </ul>
+            </section>
+
+            @if (request.Kind == RequestKind.Group
+                 && request.Status == RequestStatus.Approved
+                 && request.ProvisioningState is ProvisioningState.Failed or ProvisioningState.Drift)
+            {
+                <div class="banner error" role="alert">
+                    <strong>@T("Adhésion non confirmée", "Membership Not Confirmed")</strong>
+                    <span>@request.ProvisioningError</span>
+                </div>
+            }
+
+            <section class="block">
+                <h3>@T("Journal du dossier", "Case Timeline")</h3>
+                <ol class="timeline">
+                    @foreach (var entry in request.Timeline)
+                    {
+                        <li>
+                            <time>@FormatDateTime(entry.At)</time>
+                            @entry.Label
+                        </li>
+                    }
+                </ol>
+            </section>
+
+            @if (request.IsPending)
+            {
+                @if (_user is not null && _user.CanDecide(request))
+                {
+                    <div class="decision">
+                        <label for="motif">@T("Motif de la décision", "Decision Rationale") <span>@T("Requis pour un refus", "Required for rejection")</span></label>
+                        <textarea id="motif"
+                                  @bind="_comment"
+                                  @bind:event="oninput"
+                                  maxlength="600"
+                                  placeholder="@T("Précisez la raison de votre décision. Elle sera visible au demandeur et consignée au registre.", "Explain the reason for your decision. It will be visible to the requester and recorded in the audit log.")"></textarea>
+
+                        @if (_decisionError is not null)
+                        {
+                            <p class="form-error" role="alert">@_decisionError</p>
+                        }
+
+                        <div class="actions">
+                            <button class="btn primary" type="button" @onclick="ApproveAsync" disabled="@_busy">@T("Approuver", "Approve")</button>
+                            <button class="btn danger" type="button" @onclick="RefuseAsync" disabled="@_busy">@T("Refuser", "Reject")</button>
+                            <button class="link" type="button" @onclick="ClearComment">@T("Effacer", "Clear")</button>
+                        </div>
+
+                        <p class="fine">
+                            <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
+                                <circle cx="10" cy="10" r="7.5" />
+                                <path d="M10 9v4.5M10 6.5v.6" />
+                            </svg>
+                            @T("La décision est consignée au registre d'audit avec votre identité, l'horodatage et le motif.",
+                               "The decision is recorded in the audit log with your identity, timestamp, and rationale.")
+                        </p>
+                    </div>
+                }
+                else
+                {
+                    <p class="read-only-note">
+                        @T("Consultation seule : votre rôle ou votre périmètre ne permet pas de décider ce dossier.",
+                           "Read-only: your role or scope does not permit deciding this request.")
+                    </p>
+                }
+            }
+            else
+            {
+                <div class="decision-done">
+                    <strong>@(request.Status == RequestStatus.Approved ? T("Dossier approuvé", "Request Approved") : T("Dossier refusé", "Request Rejected"))</strong>
+                    <p>@(request.DecisionReason ?? T("Aucun commentaire consigné.", "No comment recorded."))</p>
+                    <p class="decision-by">@T("Par", "By") @request.DecidedBy · @FormatDateTime(request.DecidedAt)</p>
+                </div>
+            }
+        }
+        else
+        {
+            <p class="empty">@T("Sélectionnez un dossier dans la file d'attente.", "Select a request from the queue.")</p>
+        }
+    </section>
+</div>
+
+@if (_toast is not null)
+{
+    <div class="toast show @(_toastError ? "error" : "")" role="status" aria-live="polite">@_toast</div>
+}
+
+@code {
+    private IReadOnlyList<AccessRequest> _requests = [];
+    private AccessRequest? _selected;
+    private CurrentUserContext? _user;
+    private QueueStats _stats = new(0, 0, 0, 0, null);
+    private RequestKind? _filter;
+    private QueueView _status = QueueView.Pending;
+    private string _query = "";
+    private string _comment = "";
+    private string? _decisionError;
+    private string? _toast;
+    private bool _toastError;
+    private bool _busy;
+    private bool _loading = true;
+
+    private IEnumerable<AccessRequest> VisibleRequests =>
+        _requests
+            .Where(MatchesStatus)
+            .Where(request => _filter is null || request.Kind == _filter)
+            .Where(MatchesQuery);
+
+    private int TargetHours => Configuration.GetValue("Guichet:Approvals:TargetHours", 48);
+
+    private string PendingLabel =>
+        _stats.Pending == 1
+            ? T("1 dossier en attente", "1 pending request")
+            : T($"{_stats.Pending} dossiers en attente", $"{_stats.Pending} pending requests");
+
+    private string OverdueLabel =>
+        _stats.Overdue == 1
+            ? T("1 échue", "1 overdue")
+            : T($"{_stats.Overdue} échues", $"{_stats.Overdue} overdue");
+
+    private string HeroText
+    {
+        get
+        {
+            var text = _stats.Pending switch
+            {
+                0 => T("Aucun dossier n'attend de décision.", "No requests are awaiting a decision."),
+                1 => T("Un dossier attend une décision.", "One request is awaiting a decision."),
+                _ => T($"{_stats.Pending} dossiers attendent une décision.", $"{_stats.Pending} requests are awaiting a decision.")
+            };
+
+            return _stats.Overdue switch
+            {
+                0 => text,
+                1 => text + T($" Un dossier dépasse le délai cible de {TargetHours} heures.", $" One request exceeds the {TargetHours}-hour target SLA."),
+                _ => text + T($" {_stats.Overdue} dossiers dépassent le délai cible de {TargetHours} heures.", $" {_stats.Overdue} requests exceed the {TargetHours}-hour target SLA.")
+            };
+        }
+    }
+
+    protected override async Task OnInitializedAsync()
+    {
+        _user = await CurrentUserAccessor.GetAsync();
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        _requests = await Approvals.GetVisibleAsync();
+        _stats = await Approvals.GetStatsAsync();
+
+        var visible = VisibleRequests.ToList();
+        _selected = visible.FirstOrDefault(request => request.Id == _selected?.Id)
+                    ?? visible.FirstOrDefault();
+        _loading = false;
+    }
+
+    private async Task OnSearchAsync() => await LoadAsync();
+
+    private async Task SetFilterAsync(RequestKind? kind)
+    {
+        _filter = kind;
+        await LoadAsync();
+    }
+
+    private async Task SetStatusAsync(QueueView status)
+    {
+        _status = status;
+        await LoadAsync();
+    }
+
+    private bool MatchesStatus(AccessRequest request) => _status switch
+    {
+        QueueView.Pending => request.IsPending,
+        QueueView.Processed => !request.IsPending,
+        _ => true
+    };
+
+    private void Select(string id)
+    {
+        _selected = _requests.FirstOrDefault(request => request.Id == id);
+        _comment = "";
+        _decisionError = null;
+    }
+
+    private async Task ApproveAsync()
+    {
+        if (_selected is not { } request || _busy)
+        {
+            return;
+        }
+
+        _busy = true;
+        _decisionError = null;
+
+        try
+        {
+            var result = await Approvals.ApproveAsync(request.Id, _comment);
+            if (!result.Succeeded)
+            {
+                _decisionError = result.Error;
+                return;
+            }
+
+            _comment = "";
+            await LoadAsync();
+            _ = ShowToastAsync($"Dossier {request.Id} approuvé.");
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private async Task RefuseAsync()
+    {
+        if (_selected is not { } request || _busy)
+        {
+            return;
+        }
+
+        _busy = true;
+        _decisionError = null;
+
+        try
+        {
+            var result = await Approvals.RefuseAsync(request.Id, _comment);
+            if (!result.Succeeded)
+            {
+                _decisionError = result.Error;
+                return;
+            }
+
+            _comment = "";
+            await LoadAsync();
+            _ = ShowToastAsync($"Dossier {request.Id} refusé.");
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private void ClearComment()
+    {
+        _comment = "";
+        _decisionError = null;
+    }
+
+    private async Task ShowToastAsync(string message, bool error = false)
+    {
+        _toast = message;
+        _toastError = error;
+        await InvokeAsync(StateHasChanged);
+
+        await Task.Delay(4000);
+
+        if (_toast == message)
+        {
+            _toast = null;
+            await InvokeAsync(StateHasChanged);
+        }
+    }
+
+    private bool MatchesQuery(AccessRequest request) =>
+        string.IsNullOrWhiteSpace(_query)
+        || request.Id.Contains(_query, StringComparison.OrdinalIgnoreCase)
+        || request.Scope.Contains(_query, StringComparison.OrdinalIgnoreCase)
+        || request.RequesterName.Contains(_query, StringComparison.OrdinalIgnoreCase)
+        || request.TypeLabel.Contains(_query, StringComparison.OrdinalIgnoreCase);
+
+    private int TabCount(RequestKind? kind) =>
+        kind is null ? _requests.Count : _requests.Count(request => request.Kind == kind);
+
+    private string TabClass(RequestKind? kind) =>
+        _filter == kind ? "tab active" : "tab";
+
+    private int StatusCount(QueueView status) => _requests.Count(request => status switch
+    {
+        QueueView.Pending => request.IsPending,
+        QueueView.Processed => !request.IsPending,
+        _ => true
+    });
+
+    private string StatusTabClass(QueueView status) =>
+        _status == status ? "tab active" : "tab";
+
+    private static string Aria(bool value) => value ? "true" : "false";
+
+    private string KindLabel(RequestKind kind) => kind switch
+    {
+        RequestKind.Group => T("Groupe AD", "AD Group"),
+        RequestKind.Role => T("Rôle Entra", "Entra Role"),
+        RequestKind.Package => T("Paquet d'accès", "Access Package"),
+        _ => kind.ToString()
+    };
+
+    private string RiskLabel(RequestRisk risk) => risk switch
+    {
+        RequestRisk.Low => T("Faible", "Low"),
+        RequestRisk.Medium => T("Modéré", "Medium"),
+        RequestRisk.High => T("Élevé", "High"),
+        _ => risk.ToString()
+    };
+
+    private static string RiskClass(RequestRisk risk) => risk switch
+    {
+        RequestRisk.Low => "risk-low",
+        RequestRisk.Medium => "risk-mid",
+        RequestRisk.High => "risk-high",
+        _ => ""
+    };
+
+    private string ProvisioningLabel(AccessRequest request) => request.ProvisioningState switch
+    {
+        ProvisioningState.Applied => T("Appliquée dans l'annuaire", "Applied in directory"),
+        ProvisioningState.Pending => T("En attente d'application", "Pending application"),
+        ProvisioningState.Failed => T("Échec, nouvelle tentative planifiée", "Failed, retry scheduled"),
+        ProvisioningState.Drift => T("Dérive détectée", "Drift detected"),
+        _ => T("Non requise", "Not required")
+    };
+
+    private string StatusLabel(RequestStatus status) => status switch
+    {
+        RequestStatus.Pending => T("En attente", "Pending"),
+        RequestStatus.Approved => T("Approuvé", "Approved"),
+        RequestStatus.Refused => T("Refusé", "Rejected"),
+        _ => status.ToString()
+    };
+
+    private static string StatusClass(RequestStatus status) => status switch
+    {
+        RequestStatus.Approved => "approved",
+        RequestStatus.Refused => "refused",
+        _ => "pending"
+    };
+
+    private string FormatDue(DateTimeOffset due)
+    {
+        var local = DisplayClock.ToDisplayTime(due);
+        var today = DisplayClock.ToDisplayTime(Clock.GetUtcNow()).Date;
+
+        if (local.Date == today)
+        {
+            return T($"Aujourd'hui, {local:HH} h", $"Today, {local:HH:mm}");
+        }
+
+        if (local.Date == today.AddDays(1))
+        {
+            return T($"Demain, {local:HH} h", $"Tomorrow, {local:HH:mm}");
+        }
+
+        return DisplayClock.FormatDateTime(due, Lang.IsEnglish);
+    }
+
+    private string FormatDateTime(DateTimeOffset? value) =>
+        value is null
+            ? "—"
+            : DisplayClock.FormatDateTime(value.Value, Lang.IsEnglish);
+
+    private string Relative(DateTimeOffset at)
+    {
+        var elapsed = Clock.GetUtcNow() - at;
+
+        if (elapsed.TotalMinutes < 1)
+        {
+            return T("à l'instant", "just now");
+        }
+
+        if (elapsed.TotalHours < 1)
+        {
+            return T($"il y a {(int)elapsed.TotalMinutes} min", $"{(int)elapsed.TotalMinutes}m ago");
+        }
+
+        if (elapsed.TotalHours < 24)
+        {
+            return T($"il y a {(int)elapsed.TotalHours} h", $"{(int)elapsed.TotalHours}h ago");
+        }
+
+        return T($"il y a {(int)elapsed.TotalDays} j", $"{(int)elapsed.TotalDays}d ago");
+    }
+
+    private enum QueueView
+    {
+        Pending,
+        Processed,
+        All
+    }
+}
